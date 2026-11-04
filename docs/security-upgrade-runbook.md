@@ -339,3 +339,15 @@ The target versions below returned no advisories from OSV. They were skipped for
 - [ ] Docker build status reported accurately
 - [ ] Skipped majors documented with reasons and OSV assessment
 - [ ] Commits use the required `Megabyte` identity and Conventional Commit messages
+
+## 10. Production deployment
+
+After everything is done, tell the user to run the following commands on the production host:
+
+```cmd
+git pull
+sudo docker compose -f /volume2/docker/lib/erugo/docker-compose.yaml build --no-cache --pull erugo
+sudo docker compose -f /volume2/docker/lib/erugo/docker-compose.yaml pull tunnel
+sudo docker compose -f /volume2/docker/lib/erugo/docker-compose.yaml up -d --force-recreate
+sudo docker compose -f /volume2/docker/lib/erugo/docker-compose.yaml logs --tail=50 --follow erugo
+```
