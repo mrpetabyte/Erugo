@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="{{ $isDark ? 'dark' : 'light' }}">
+<html lang="en" data-theme="{{ ($isDark ?? false) ? 'dark' : 'light' }}">
 
 <head>
   <meta charset="UTF-8" />

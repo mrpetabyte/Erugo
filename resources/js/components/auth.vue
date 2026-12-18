@@ -129,8 +129,29 @@ onMounted(async () => {
     window.history.replaceState({}, document.title, window.location.pathname)
   }
 
-  // Now try to refresh (if user is already logged in, this will accept the pending invite)
-  attemptRefresh()
+  // Determine the initial auth state before revealing the UI, so the splash
+  // screen stays up until refresh or invite_code acceptance finishes.
+  reverseShareToken.value = urlParams.get('invite_code')
+  try {
+    if (reverseShareToken.value) {
+      try {
+        const authData = await acceptReverseShareInvite(reverseShareToken.value)
+        // The accept response already contains a valid access token + guest auth data
+        store.authSuccess(authData)
+        window.history.replaceState({}, document.title, window.location.pathname)
+      } catch (error) {
+        window.history.replaceState({}, document.title, window.location.pathname)
+        toast.error(t.value('auth.failed_to_accept_invite'))
+      } finally {
+        store.finishAuthCheck()
+      }
+    } else {
+      // If the user is already logged in, this will also accept any pending invite by ID
+      await attemptRefresh()
+    }
+  } finally {
+    store.setBootstrapDone(true)
+  }
 
   startPasskeyAutofill()
 
@@ -150,22 +171,6 @@ onMounted(async () => {
   } catch (error) {
     // Self-registration not available
     selfRegistrationEnabled.value = false
-  }
-
-  // Grab reverse share token from url (for guest users)
-  reverseShareToken.value = urlParams.get('invite_token')
-  if (reverseShareToken.value) {
-    try {
-      await acceptReverseShareInvite(reverseShareToken.value)
-      toast.success(t.value('auth.invite_accepted'))
-      //remove the invite token from the url
-      window.history.replaceState({}, document.title, window.location.pathname)
-      attemptRefresh()
-    } catch (error) {
-      //remove the invite token from the url
-      window.history.replaceState({}, document.title, window.location.pathname)
-      toast.error(t.value('auth.failed_to_accept_invite'))
-    }
   }
 })
 
@@ -317,6 +322,14 @@ watch(loginFormShown, async (shown) => {
 const finishLogin = async (data) => {
   store.authSuccess(data)
   toast.success(t.value('auth.login_successful'))
+
+  // Return the user to where they came from (e.g. a share link that required login)
+  const postLoginRedirect = sessionStorage.getItem('post_login_redirect')
+  if (postLoginRedirect) {
+    sessionStorage.removeItem('post_login_redirect')
+    window.location.href = postLoginRedirect
+    return
+  }
 
   // If there's a pending invite, accept it after successful login
   if (hasInviteIdPending.value && pendingInviteId.value) {
