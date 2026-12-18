@@ -72,8 +72,9 @@ class SecurityFollowupsTest extends TestCase
 
     public function test_reverse_share_accept_rejects_malformed_token(): void
     {
-        $this->postJson('/api/reverse-shares/accept', ['token' => 'not-a-real-token'])
-            ->assertStatus(401)
+        // Web accept uses invite_code (fork link-only reverse share model).
+        $this->postJson('/api/reverse-shares/accept', ['invite_code' => 'not-a-real-code'])
+            ->assertStatus(404)
             ->assertJsonPath('status', 'error');
 
         $this->postJson('/api/app/v1/reverse-shares/accept', ['token' => 'not-a-real-token'])

@@ -468,6 +468,9 @@ class RouteBackTest extends TestCase
         $this->assertSame('mixed.case@example.com', $user->fresh()->email);
 
         foreach (['MIXED.case@example.com', 'mixed.case@EXAMPLE.com', ' Mixed.Case@Example.COM'] as $typed) {
+            // Reset limiter between iterations so 6 total checks don't trip the
+            // fork's 5/min per-email login limit.
+            \Illuminate\Support\Facades\Cache::flush();
             $this->postJson('/api/auth/login', ['email' => $typed, 'password' => 'password'])
                 ->assertOk();
             $this->postJson('/api/app/v1/auth/login', ['email' => $typed, 'password' => 'password'])

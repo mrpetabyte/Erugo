@@ -343,6 +343,8 @@ class EmailCaseInsensitivityTest extends TestCase
     public function reverse_share_invite_stores_recipient_email_as_lowercase(): void
     {
         $sender = $this->makeUser('sender@example.com');
+        // Fork policy: email invites target existing registered users only.
+        $this->makeUser('recipient@example.com');
 
         $this->actingAs($sender, 'api')->postJson('/api/reverse-shares/invite', [
             'recipient_name'  => 'Recipient',

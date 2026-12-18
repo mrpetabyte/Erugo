@@ -297,25 +297,24 @@ class NotificationEventsTest extends TestCase
         $this->channel(null, 'everyone');
 
         $this->actingAs($sender, 'api')->postJson('/api/reverse-shares/invite', [
-            'recipient_name' => 'Gina Guest',
-            'recipient_email' => 'gina@example.com',
+            'label' => 'Gina Guest',
         ])->assertSuccessful();
         $invite = ReverseShareInvite::firstOrFail();
         $guest = User::findOrFail($invite->guest_user_id);
 
         $this->createShareOnWeb($guest, 'Scans')->assertOk();
 
-        $this->assertNotNull($invite->fresh()->completed_at);
+        // Multi-use link invites stay open for additional guest upload batches.
+        $this->assertNull($invite->fresh()->completed_at);
         $this->assertSame([
             'everyone' => ['share.created', 'reverse_share.completed'],
             'sender' => ['share.created', 'reverse_share.completed'],
         ], $this->received());
 
         $completed = Http::recorded(fn (SentRequest $r) => str_contains($r->url(), 'sender.') && $r['event'] === 'reverse_share.completed')->first()[0];
-        $this->assertSame('Scans', $completed['data']['share']['name']);
+        $this->assertSame('Gina Guest – Scans', $completed['data']['share']['name']);
         $this->assertSame($sender->email, $completed['data']['user']['email']);
-        $this->assertSame('Gina Guest', $completed['data']['invite']['recipient_name']);
-        $this->assertSame('gina@example.com', $completed['data']['invite']['recipient_email']);
+        $this->assertSame($invite->id, $completed['data']['invite']['id']);
     }
 
     public function test_a_guest_upload_through_the_app_does_the_same(): void
@@ -324,8 +323,7 @@ class NotificationEventsTest extends TestCase
         $this->channel($sender, 'sender');
 
         $this->actingAs($sender, 'api')->postJson('/api/reverse-shares/invite', [
-            'recipient_name' => 'Gina Guest',
-            'recipient_email' => 'gina@example.com',
+            'label' => 'Gina Guest',
         ])->assertSuccessful();
         $guest = User::findOrFail(ReverseShareInvite::firstOrFail()->guest_user_id);
 

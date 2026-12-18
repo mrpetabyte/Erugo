@@ -161,7 +161,8 @@ class AccountActivationTest extends TestCase
         $user->forceFill(['email_verified_at' => now()])->save();
 
         $response = $this->postJson('/api/auth/login', ['email' => $user->email, 'password' => self::PASSWORD])
-            ->assertForbidden();
+            // Fork policy: disabled accounts return generic 401 to avoid enumeration.
+            ->assertUnauthorized();
 
         $this->assertNull($response->json('code'));
     }

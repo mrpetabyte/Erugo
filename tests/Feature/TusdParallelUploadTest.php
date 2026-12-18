@@ -113,7 +113,9 @@ class TusdParallelUploadTest extends TestCase
         $this->hook('post-create', $this->partial('bb02', 100), $other)->assertOk();
 
         $this->hook('pre-create', $this->final('bb03', 200, ['bb01', 'bb02']))
-            ->assertStatus(403);
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 403);
     }
 
     public function test_final_upload_is_refused_when_a_partial_does_not_exist(): void
@@ -121,7 +123,9 @@ class TusdParallelUploadTest extends TestCase
         $this->hook('post-create', $this->partial('cc01', 100))->assertOk();
 
         $this->hook('pre-create', $this->final('cc03', 200, ['cc01', 'cc02']))
-            ->assertStatus(403);
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 403);
     }
 
     public function test_final_upload_size_does_not_count_its_partials_twice(): void
@@ -150,7 +154,9 @@ class TusdParallelUploadTest extends TestCase
 
         // A separate 400 KB file on top of 800 KB of partials goes over 1 MB.
         $this->hook('pre-create', ['ID' => '', 'Size' => $part, 'MetaData' => []])
-            ->assertStatus(413);
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 413);
     }
 
     public function test_finished_final_upload_creates_the_file_and_removes_its_partials(): void

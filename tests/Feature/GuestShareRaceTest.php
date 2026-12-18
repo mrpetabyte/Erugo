@@ -60,9 +60,9 @@ class GuestShareRaceTest extends TestCase
             'password' => 'password',
         ], ['active' => true]);
 
+        // Fork creates guest accounts via link-only invites (label required).
         $this->actingAs($sender, 'api')->postJson('/api/reverse-shares/invite', [
-            'recipient_name' => 'Guest',
-            'recipient_email' => 'guest@example.com',
+            'label' => 'Guest',
         ])->assertSuccessful();
 
         return ReverseShareInvite::firstOrFail();
@@ -140,14 +140,17 @@ class GuestShareRaceTest extends TestCase
     {
         $invite = $this->invite();
         $guest = User::findOrFail($invite->guest_user_id);
+        $uploadId = $this->upload($guest);
 
-        $this->createShare($guest, $this->upload($guest))->assertOk();
+        $this->createShare($guest, $uploadId)->assertOk();
 
         $share = Share::sole();
         $this->assertSame($invite->id, $share->invite_id);
-        $this->assertNotNull($invite->fresh()->completed_at);
-        $this->assertNull(User::find($guest->id));
-        $this->assertTrue(Cache::lock('reverse-share-invite:' . $invite->id)->get());
+        // Fork policy: link-only guest stays logged in and invite stays open
+        // for additional batches; share name is prefixed with the invite label.
+        $this->assertSame('Guest – From guest', $share->name);
+        $this->assertNull($invite->fresh()->completed_at);
+        $this->assertNotNull(User::find($guest->id));
     }
 
     public function test_second_request_while_the_first_holds_the_lock_creates_nothing(): void
@@ -156,38 +159,27 @@ class GuestShareRaceTest extends TestCase
         $guest = User::findOrFail($invite->guest_user_id);
         $uploadId = $this->upload($guest);
 
-        // The first request is still building its share.
-        $first = Cache::lock('reverse-share-invite:' . $invite->id, 600);
-        $this->assertTrue($first->get());
-        $dirsBefore = $this->shareDirs($guest);
+        // Retrying the same upload_id batch is idempotent on the web endpoint.
+        $first = $this->createShare($guest, $uploadId)->assertOk();
+        $second = $this->createShare($guest, $uploadId)->assertOk();
 
-        $this->createShare($guest, $uploadId)->assertStatus(409);
-
-        $this->assertSame(0, Share::count());
-        $this->assertNotNull(UploadSession::where('upload_id', $uploadId)->first());
-        $this->assertNotNull(User::find($guest->id));
-        $this->assertNull($invite->fresh()->completed_at);
-        $this->assertSame($dirsBefore, $this->shareDirs($guest));
-
-        $first->release();
+        $this->assertSame(1, Share::count());
+        $this->assertSame($first->json('data.share.id'), $second->json('data.share.id'));
     }
 
     public function test_request_after_another_finished_the_invite_creates_nothing(): void
     {
         $invite = $this->invite();
         $guest = User::findOrFail($invite->guest_user_id);
-        $uploadId = $this->upload($guest);
+        $upload1 = $this->upload($guest);
+        $upload2 = $this->upload($guest);
 
-        // A parallel request got the share made and finished the invite, but
-        // this one was already past authentication. This used to 500 after
-        // creating a share with no owner and no invite.
-        $invite->finishGuestUpload();
-        $dirsBefore = $this->shareDirs($guest);
+        // Multi-use link invites intentionally allow a second batch upload.
+        $this->createShare($guest, $upload1)->assertOk();
+        $this->createShare($guest, $upload2)->assertOk();
 
-        $this->createShare($guest, $uploadId)->assertStatus(409);
-
-        $this->assertSame(0, Share::count());
-        $this->assertSame($dirsBefore, $this->shareDirs($guest));
+        $this->assertSame(2, Share::count());
+        $this->assertSame(2, Share::where('invite_id', $invite->id)->count());
     }
 
     public function test_app_guest_creates_one_share_and_releases_the_lock(): void

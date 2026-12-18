@@ -449,7 +449,10 @@ class ApiTokensTest extends TestCase
 
         $this->getJson('/api/v1/me', $this->bearer($plain))->assertStatus(403)->assertJsonPath('code', 'API_TOKENS_DISABLED');
         $this->upload($plain)->assertStatus(403);
-        $this->hook('pre-create', ['Size' => 10, 'MetaData' => []], $plain)->assertStatus(401);
+        $this->hook('pre-create', ['Size' => 10, 'MetaData' => []], $plain)
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 401);
 
         // No new tokens, but the old ones are still listed and can be revoked.
         $this->postJson('/api/users/me/api-tokens', ['name' => 'x', 'abilities' => self::ALL, 'password' => self::PASSWORD], $this->jwt($user))
@@ -754,7 +757,10 @@ class ApiTokensTest extends TestCase
         $plain = $this->token($this->user(['is_restricted' => true]));
 
         $this->upload($plain)->assertStatus(403)->assertJsonPath('message', 'Restricted users cannot create shares');
-        $this->hook('pre-create', ['Size' => 10, 'MetaData' => []], $plain)->assertStatus(401);
+        $this->hook('pre-create', ['Size' => 10, 'MetaData' => []], $plain)
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 401);
 
         $this->assertSame(0, Share::count());
         $this->assertSame(0, UploadSession::count());
@@ -832,11 +838,16 @@ class ApiTokensTest extends TestCase
 
         $this->hook('pre-create', $upload, $this->token($user, [ApiTokens::SHARES_CREATE]))->assertOk()->assertJsonPath('ok', true);
 
-        $this->hook('pre-create', $upload, $this->token($user, [ApiTokens::SHARES_READ, ApiTokens::SHARES_MANAGE]))->assertStatus(401);
-        $this->hook('pre-create', $upload, $this->token($user, self::ALL, now()->subMinute()))->assertStatus(401);
-        $this->hook('pre-create', $upload, 'erugo_notarealtoken')->assertStatus(401);
-        $this->hook('pre-create', $upload, $this->token($this->user(['active' => false])))->assertStatus(401);
-        $this->hook('pre-create', $upload, $this->token($this->user(['is_guest' => true])))->assertStatus(401);
+        $this->hook('pre-create', $upload, $this->token($user, [ApiTokens::SHARES_READ, ApiTokens::SHARES_MANAGE]))
+            ->assertOk()->assertJsonPath('RejectUpload', true)->assertJsonPath('HTTPResponse.StatusCode', 401);
+        $this->hook('pre-create', $upload, $this->token($user, self::ALL, now()->subMinute()))
+            ->assertOk()->assertJsonPath('RejectUpload', true)->assertJsonPath('HTTPResponse.StatusCode', 401);
+        $this->hook('pre-create', $upload, 'erugo_notarealtoken')
+            ->assertOk()->assertJsonPath('RejectUpload', true)->assertJsonPath('HTTPResponse.StatusCode', 401);
+        $this->hook('pre-create', $upload, $this->token($this->user(['active' => false])))
+            ->assertOk()->assertJsonPath('RejectUpload', true)->assertJsonPath('HTTPResponse.StatusCode', 401);
+        $this->hook('pre-create', $upload, $this->token($this->user(['is_guest' => true])))
+            ->assertOk()->assertJsonPath('RejectUpload', true)->assertJsonPath('HTTPResponse.StatusCode', 401);
 
         // A browser session still works as before.
         $this->hook('pre-create', $upload, JWTAuth::fromUser($user))->assertOk();
@@ -847,7 +858,8 @@ class ApiTokensTest extends TestCase
         $this->setting('max_share_size', '1');
         $this->setting('max_share_size_unit', 'MB');
 
-        $this->hook('pre-create', ['Size' => 2 * 1024 * 1024, 'MetaData' => []], $this->token($this->user()))->assertStatus(413);
+        $this->hook('pre-create', ['Size' => 2 * 1024 * 1024, 'MetaData' => []], $this->token($this->user()))
+            ->assertOk()->assertJsonPath('RejectUpload', true)->assertJsonPath('HTTPResponse.StatusCode', 413);
     }
 
     public function test_a_share_can_be_made_from_uploads_sent_through_tusd(): void
@@ -948,6 +960,12 @@ class ApiTokensTest extends TestCase
     {
         $this->setting('allow_reverse_shares', 'true');
         $user = $this->user();
+        // Fork policy: email invites strictly target existing registered users.
+        User::createAccount([
+            'name' => 'Friend',
+            'email' => 'friend@example.com',
+            'password' => self::PASSWORD,
+        ], ['active' => true, 'admin' => false]);
 
         $this->postJson('/api/v1/reverse-shares/invites', [
             'recipient_name' => 'Friend',

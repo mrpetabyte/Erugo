@@ -117,7 +117,8 @@ class ShareAndInviteRulesTest extends TestCase
 
     public function test_a_normal_user_can_still_send_invites(): void
     {
-        $this->postJson('/api/reverse-shares/invite', $this->invitePayload(), $this->bearer($this->user()))->assertOk();
+        // Fork policy: link-only invites take a label; email invites require an existing user.
+        $this->postJson('/api/reverse-shares/invite', ['label' => 'Project files'], $this->bearer($this->user()))->assertOk();
     }
 
     public function test_a_restricted_user_cannot_create_a_share_through_the_app(): void

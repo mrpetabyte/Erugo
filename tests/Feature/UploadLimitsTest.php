@@ -72,8 +72,9 @@ class UploadLimitsTest extends TestCase
     public function test_deferred_length_uploads_are_refused(): void
     {
         $this->hook('pre-create', ['Size' => 0, 'SizeIsDeferred' => true, 'MetaData' => []], $this->user())
-            ->assertStatus(400)
-            ->assertJsonPath('ok', false);
+            ->assertOk()
+            ->assertJsonPath('RejectUpload', true)
+            ->assertJsonPath('HTTPResponse.StatusCode', 400);
     }
 
     public function test_normal_uploads_still_pass_pre_create(): void

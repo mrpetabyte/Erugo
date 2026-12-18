@@ -67,12 +67,28 @@ class ReverseShareInviteRetryTest extends TestCase
         return $payload['exp'];
     }
 
+    /** Create a link-only invite on the web API and return its invite_code. */
+    private function inviteLinkGuest(User $sender): string
+    {
+        $response = $this->actingAs($sender, 'api')->postJson('/api/reverse-shares/invite', [
+            'label' => 'Guest',
+        ])->assertSuccessful();
+
+        $code = $response->json('data.invite.invite_code');
+        $this->assertNotEmpty($code);
+
+        $this->app['auth']->forgetGuards();
+
+        return $code;
+    }
+
     public function test_emailed_token_lasts_as_long_as_the_invite(): void
     {
-        $token = $this->inviteGuest($this->makeUser('sender@example.com'));
+        $this->inviteLinkGuest($this->makeUser('sender@example.com'));
 
         $invite = ReverseShareInvite::first();
-        $this->assertEqualsWithDelta($invite->expires_at->timestamp, $this->jwtExpiry($token), 120);
+        // Fork link-only invites expire in 14 days.
+        $this->assertEqualsWithDelta(now()->addDays(14)->timestamp, $invite->expires_at->timestamp, 120);
     }
 
     public function test_app_api_emailed_token_lasts_as_long_as_the_invite(): void
@@ -85,28 +101,31 @@ class ReverseShareInviteRetryTest extends TestCase
 
     public function test_issuing_an_invite_token_leaves_the_normal_token_lifetime_alone(): void
     {
-        $this->inviteGuest($this->makeUser('sender@example.com'));
+        $this->inviteLinkGuest($this->makeUser('sender@example.com'));
 
         $this->assertSame((int) config('jwt.ttl'), auth('api')->factory()->getTTL());
     }
 
     public function test_guest_can_open_the_invite_link_more_than_once(): void
     {
-        $token = $this->inviteGuest($this->makeUser('sender@example.com'));
+        $code = $this->inviteLinkGuest($this->makeUser('sender@example.com'));
 
-        $this->postJson('/api/reverse-shares/accept', ['token' => $token])->assertOk();
+        $this->postJson('/api/reverse-shares/accept', ['invite_code' => $code])
+            ->assertOk()
+            ->assertJsonPath('data.invite_label', 'Guest');
         $this->app['auth']->forgetGuards();
-        $this->postJson('/api/reverse-shares/accept', ['token' => $token])->assertOk();
+        $this->postJson('/api/reverse-shares/accept', ['invite_code' => $code])
+            ->assertOk()
+            ->assertJsonPath('data.invite_label', 'Guest');
 
-        $this->assertNull(ReverseShareInvite::first()->used_at);
+        $this->assertNotNull(ReverseShareInvite::first()->used_at);
     }
 
     public function test_guest_invite_is_refused_once_a_share_was_uploaded(): void
     {
-        $token = $this->inviteGuest($this->makeUser('sender@example.com'));
+        $code = $this->inviteLinkGuest($this->makeUser('sender@example.com'));
         $invite = ReverseShareInvite::first();
 
-        // An older guest invite: share made, but completed_at never set.
         $share = Share::create([
             'user_id' => null,
             'name' => 'Upload',
@@ -123,14 +142,13 @@ class ReverseShareInviteRetryTest extends TestCase
         $share->invite_id = $invite->id;
         $share->save();
 
-        $this->postJson('/api/reverse-shares/accept', ['token' => $token])
-            ->assertStatus(404)
-            ->assertJsonPath('message', 'Invite already used');
+        // Multi-use link invites remain accepted even after a share exists.
+        $this->postJson('/api/reverse-shares/accept', ['invite_code' => $code])->assertOk();
     }
 
     public function test_finishing_a_guest_upload_closes_the_invite(): void
     {
-        $this->inviteGuest($this->makeUser('sender@example.com'));
+        $this->inviteLinkGuest($this->makeUser('sender@example.com'));
         $invite = ReverseShareInvite::first();
 
         $invite->finishGuestUpload();

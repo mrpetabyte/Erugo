@@ -32,7 +32,8 @@ class AuthRateLimitTest extends TestCase
             'password' => 'wrong-password',
         ];
 
-        for ($i = 0; $i < 10; $i++) {
+        // Fork tightens auth-login to 5/min per email (10/min per IP).
+        for ($i = 0; $i < 5; $i++) {
             $response = $this->postJson('/api/auth/login', $payload);
             $this->assertContains(
                 $response->status(),
@@ -58,7 +59,7 @@ class AuthRateLimitTest extends TestCase
             'password' => 'wrong-password',
         ];
 
-        for ($i = 0; $i < 10; $i++) {
+        for ($i = 0; $i < 5; $i++) {
             $this->postJson('/api/app/v1/auth/login', $payload);
         }
 
@@ -69,21 +70,22 @@ class AuthRateLimitTest extends TestCase
     {
         $email = 'forgot@example.com';
 
-        for ($i = 0; $i < 5; $i++) {
-            $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.1'])
+        // Fork tightens auth-forgot-password to 2/min per IP and 3/hour per email.
+        for ($i = 0; $i < 3; $i++) {
+            $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.' . ($i + 1)])
                 ->postJson('/api/auth/forgot-password', ['email' => $email])
                 ->assertStatus(200);
         }
 
         // Same email from a different IP should still be blocked (email key).
-        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.2'])
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.9'])
             ->postJson('/api/auth/forgot-password', ['email' => $email])
             ->assertStatus(429);
 
-        // Different emails from one IP stay under the per-email budget.
+        // Different emails from one IP hit the 2/min per-IP cap on the 3rd request.
         Cache::flush();
 
-        foreach (['a@example.com', 'b@example.com', 'c@example.com'] as $differentEmail) {
+        foreach (['a@example.com', 'b@example.com'] as $differentEmail) {
             $this->withServerVariables(['REMOTE_ADDR' => '10.0.0.3'])
                 ->postJson('/api/auth/forgot-password', ['email' => $differentEmail])
                 ->assertStatus(200);
