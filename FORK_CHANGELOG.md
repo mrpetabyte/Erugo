@@ -2,13 +2,21 @@
 
 > **Translation policy of this fork:** Only **English and German** are actively maintained and offered in the UI. The language selector has been reduced to these two languages, and the other locale files (`fr`, `it`, `nl`, `pt`, `pt-BR`) still exist but are no longer updated when UI strings change.
 
+## Upstream `v0.5.0` Merge
+- Merged upstream `ErugoOSS/Erugo` `v0.5.0` (`4d8d425`) while preserving fork features and favoring fork behavior on hard conflicts
+- **Runtime & deployment upgrade**: PHP 8.4 (`>= 8.4.27`), Laravel 13, PHPUnit 12, `tusd 2.10.4`, OPcache, and thumbnail generation tools (`imagemagick`, `poppler-utils`, `librsvg`, `libheif`, `exiftool`, `php84-pecl-imagick`); kept Node 22 build stage, `jwt-auth: ^2.9`, `webauthn-lib: ^5.3`, `vite: ^6.4.5`, and `vue: ^3.5.44` (dropped unused `kovah/laravel-socialite-oidc`)
+- **Upstream features adopted**: Streamed ZIP downloads, selective file downloads, thumbnails, `ExpiryPicker`, password generator, 2FA, API tokens, Liveshares, notification channels, and redesigned uploader/downloader
+- **Upstream security & upload hardening adopted**: `SettingAccess` allowlist, `erugo-jwt` `token_version`, `TUSD_HOOK_SECRET`, `trusted_proxies`, and `status = 'partial'` tracking in `TusdHooksController::postCreate` with `partialUploadsBelongTo` IDOR protection and `deletePartialUploads` in `postFinish`
+- **Upload retry fix**: Capped retry backoff in `UploadsController::createShareFromUploads` at 1s per retry (and 2 retries in unit tests) to prevent excessive blocking when upload sessions are missing
+
 ## Reverse Shares
 - Reverse Shares: Add option for link-only invite
 - Reverse Shares: Remove option for guest email invites (only existing users can be invited via email)
 - Reverse Shares: Link invites create a guest account (multi-use); email invites target existing registered users only
 - Reverse Shares: Email invites to an unrecognized address are rejected with an error
 - Reverse Shares: Allow multiple uses of the same invite
-- Reverse Shares: Add a link/email mode switch to the reverse invite dialog
+- Reverse Shares: Link-only invites expire after 14 days
+- Reverse Shares: Add a link/email mode switch to the reverse invite dialog (ported to upstream `SlideUpSheet` and `BusyButton`)
 - Reverse Shares: Link-only invites generate a copyable invite URL after creation
 - Reverse Shares: Require a label when creating a link-only invite
 - Reverse Shares: Preserve the active invite label across authentication and page reloads
@@ -18,8 +26,9 @@
 
 ## Guest Upload Experience
 - Reverse Shares: Uploaders stay logged in to upload multiple files; the uploader name is remembered and editable per batch
+- Reverse Shares: Guest sessions use a 48-hour rolling refresh cookie
 - Reverse Shares: After uploading, guests can choose "Upload More Files" or "Done"
-- Guests can upload additional batches without exposing account settings or password controls
+- Guests can upload additional batches without exposing account settings or password controls (password toggle hidden for guests)
 - Redesigned the guest name field with an inline label; theme-aware dark styling
 - Added an upload progress header with the reverse-share label and upload status
 - Enforce a minimum expiry value of one
@@ -28,9 +37,12 @@
 
 ## Uploads & Downloads
 - Direct download supported via ?directdl=1
-- Faster and resumable multi-file uploads
-- Improved estimated upload time display
+- Faster and resumable multi-file uploads with Screen Wake Lock during uploads and extended mobile retry/backoff
+- Added `upload_batch_id` idempotency for share creation from uploads
+- Tusd hooks return HTTP 200 `RejectUpload` JSON envelopes with non-destructive quota checks and full `filesize` validation on partial uploads
+- Improved estimated upload time display (sliding-window speed + EMA ETA)
 - Downloaded ZIP filenames use safe ASCII fallbacks to avoid malformed names in some clients
+- Downloader uses `FolderOpen` icon and offers a Login button with `post_login_redirect` on missing shares
 
 ## Interface & Theming
 - Added a full-screen loading screen while the initial authentication state is determined
@@ -43,6 +55,10 @@
 - Various security improvements and removal of security vulnerabilities
 - RCE fix in uploads controllers
 - Forbidden API responses no longer log users out; logout is reserved for expired sessions
+- Tightened named auth rate limiters (`auth-login`, `auth-forgot-password`, `auth-resend-verification`, `auth-register`, `auth-verify-email`)
+- Cookie `Secure` flag respects `request()->isSecure()`
+- Admin-disabled accounts return a generic `401` on login while valid-password unverified accounts keep the `EMAIL_NOT_VERIFIED` redirect
+- Infrastructure hygiene: omitted `X-Frame-Options` in `docker/alpine/Caddyfile`, added `TARGETARCH` fallback in Dockerfiles, defaulted `VITE_DEV_HOST` in `docker-compose.yml`, and gitignored `docker-compose-prod.yml`
 - Fixed a 500 error on downloading non-public shares that had no reverse-share invite (null `invite` guard in `SharesController::checkShareAccess`)
 - Harden the share-notification jobs (`sendExpiredWarningEmails`, `sendDeletionWarningEmails`, `sendExpiryWarningEmails`) against ownerless (guest/deleted-account) shares so they no longer crash and retry every night
 - Guarded `File::user()` against a null share relationship
