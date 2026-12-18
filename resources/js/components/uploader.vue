@@ -23,7 +23,7 @@ import {
   Dices
 } from 'lucide-vue-next'
 import { generatePassword, niceFileSize, niceTime, simpleUUID } from '../utils'
-import { getHealth, getMyProfile, uploadFilesInChunks, uploadFilesToShare, logout } from '../api'
+import { getHealth, getMyProfile, uploadFilesInChunks, uploadFilesToShare } from '../api'
 import Recipient from './recipient.vue'
 import { uploadController } from '../store'
 import { domData } from '../domData'
@@ -85,13 +85,30 @@ const activeUploads = ref({})
 const uploadStartTime = ref(null)
 const uploadTick = ref(0) // Reactive trigger for time-based computed properties
 let uploadTickInterval = null
-onBeforeUnmount(() => clearInterval(uploadTickInterval))
 
-// Speed calculation baseline (reset on pause/resume to keep speed accurate)
+// Speed calculation using a sliding window of recent progress samples,
+// reset on pause/resume so the measured window never spans inactive time.
+const SPEED_WINDOW_MS = 6000
+const SPEED_SAMPLE_INTERVAL_MS = 1000
+const speedHistory = ref([]) // [{ t: ms, bytes: uploadedBytes }], oldest -> newest
 const speedBaselineTime = ref(null)
-const speedBaselineBytes = ref(0)
 const accumulatedElapsedTime = ref(0) // Track total elapsed time across pause/resume cycles
 const lastKnownSpeed = ref(0) // Store speed before pausing
+
+const recordSpeedSample = () => {
+  const now = Date.now()
+  const bytes = uploadedBytes.value
+  const history = speedHistory.value
+  const last = history[history.length - 1]
+  if (!last || bytes !== last.bytes || now - last.t >= SPEED_SAMPLE_INTERVAL_MS) {
+    history.push({ t: now, bytes })
+    const cutoff = now - SPEED_WINDOW_MS
+    while (history.length > 1 && history[0].t < cutoff) {
+      history.shift()
+    }
+    speedHistory.value = history
+  }
+}
 
 // Upload speed and time tracking
 const uploadSpeed = computed(() => {
@@ -99,11 +116,19 @@ const uploadSpeed = computed(() => {
   const _ = uploadTick.value // Force reactivity on tick
   // When paused (no baseline time), return the last known speed
   if (!speedBaselineTime.value) return lastKnownSpeed.value
-  const bytesSinceBaseline = uploadedBytes.value - speedBaselineBytes.value
-  if (bytesSinceBaseline <= 0) return lastKnownSpeed.value
-  const elapsedSeconds = (Date.now() - speedBaselineTime.value) / 1000
-  if (elapsedSeconds <= 0) return lastKnownSpeed.value
-  return bytesSinceBaseline / elapsedSeconds // bytes per second
+  const history = speedHistory.value
+  if (history.length < 2) return lastKnownSpeed.value
+  const now = Date.now()
+  let firstIdx = 0
+  while (firstIdx < history.length - 1 && now - history[firstIdx].t > SPEED_WINDOW_MS) {
+    firstIdx++
+  }
+  const first = history[firstIdx]
+  const last = history[history.length - 1]
+  const bytesDelta = last.bytes - first.bytes
+  const elapsedSeconds = (last.t - first.t) / 1000
+  if (bytesDelta <= 0 || elapsedSeconds <= 0) return lastKnownSpeed.value
+  return bytesDelta / elapsedSeconds // bytes per second over the window
 })
 
 const timeElapsed = computed(() => {
@@ -113,10 +138,16 @@ const timeElapsed = computed(() => {
   return accumulatedElapsedTime.value + (Date.now() - speedBaselineTime.value) / 1000 // seconds
 })
 
+// Smoothed time-remaining estimate so the UI doesn't jitter every second.
+const SMOOTHING_FACTOR = 0.3
+let etaSmoothing = null
 const timeRemaining = computed(() => {
   if (uploadSpeed.value <= 0 || totalBytes.value === 0) return 0
-  const bytesRemaining = totalBytes.value - uploadedBytes.value
-  return bytesRemaining / uploadSpeed.value // seconds
+  const bytesRemaining = Math.max(0, totalBytes.value - uploadedBytes.value)
+  if (bytesRemaining <= 0) return 0
+  const raw = bytesRemaining / uploadSpeed.value // seconds
+  etaSmoothing = etaSmoothing === null ? raw : etaSmoothing + SMOOTHING_FACTOR * (raw - etaSmoothing)
+  return etaSmoothing
 })
 const timeRemainingText = computed(() =>
   niceTime(timeRemaining.value, {
@@ -216,6 +247,11 @@ onMounted(async () => {
   const health = await getHealth()
   maxShareSize.value = health.max_share_size
 
+  // Prefill the guest's name each time the uploader mounts ("Upload More" remounts it)
+  if (store.isGuest() && !addingToShare.value) {
+    shareName.value = store.getGuestUploaderName()
+  }
+
   // Check for interrupted upload. Only the upload page saves one, so only it
   // offers to pick it up again.
   if (!addingToShare.value) {
@@ -223,7 +259,76 @@ onMounted(async () => {
   }
 })
 
-watch(currentlyUploading, (uploading) => emit('uploading', uploading))
+// Keep the screen awake while uploading so mobile browsers don't auto-lock
+// and suspend the page mid-transfer.
+let wakeLock = null
+let wakeLockPending = false
+
+const requestWakeLock = async () => {
+  if (!('wakeLock' in navigator) || wakeLock || wakeLockPending || document.visibilityState !== 'visible') {
+    return
+  }
+  wakeLockPending = true
+  try {
+    const lock = await navigator.wakeLock.request('screen')
+    if (!currentlyUploading.value) {
+      await lock.release()
+      return
+    }
+    wakeLock = lock
+    lock.addEventListener('release', () => {
+      if (wakeLock === lock) {
+        wakeLock = null
+      }
+    })
+  } catch (e) {
+    console.warn('Screen wake lock not available:', e)
+  } finally {
+    wakeLockPending = false
+  }
+}
+
+const releaseWakeLock = async () => {
+  const lock = wakeLock
+  wakeLock = null
+  if (lock) {
+    try {
+      await lock.release()
+    } catch {
+      // already released
+    }
+  }
+}
+
+const handleVisibilityChange = () => {
+  if (currentlyUploading.value && document.visibilityState === 'visible') {
+    requestWakeLock()
+  }
+}
+
+watch(currentlyUploading, (uploading) => {
+  emit('uploading', uploading)
+  if (uploading) {
+    requestWakeLock()
+  } else {
+    releaseWakeLock()
+  }
+})
+
+document.addEventListener('visibilitychange', handleVisibilityChange)
+
+onBeforeUnmount(() => {
+  clearInterval(uploadTickInterval)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  releaseWakeLock()
+})
+
+// Persist the guest's name across "Upload More" remounts (editable per batch)
+watch(shareName, (value) => {
+  if (store.isGuest() && !addingToShare.value) {
+    store.setGuestUploaderName(value)
+  }
+})
 
 const showFilePicker = () => {
   fileInput.value.webkitdirectory = false
@@ -381,7 +486,7 @@ const pushFile = (file) => {
     uploadBasket.value.push(file)
 
     // If the share name is empty, set it to the top-level directory name or file name
-    if (shareName.value === '' && !addingToShare.value) {
+    if (shareName.value === '' && !addingToShare.value && !store.isGuest()) {
       if (file.path) {
         // Use the top directory name
         const topDir = file.path.split('/')[0]
@@ -423,14 +528,16 @@ const uploadFiles = async () => {
   currentlyUploading.value = true
   isPaused.value = false
   uploadStartTime.value = Date.now()
-  // Initialize speed baseline for accurate speed calculation
+  // Initialize speed window for accurate speed calculation
   speedBaselineTime.value = Date.now()
-  speedBaselineBytes.value = 0
   accumulatedElapsedTime.value = 0
+  etaSmoothing = null
+  speedHistory.value = [{ t: Date.now(), bytes: uploadedBytes.value }]
   // Start tick interval for updating time-based computed properties
   if (uploadTickInterval) clearInterval(uploadTickInterval)
   uploadTickInterval = setInterval(() => {
     uploadTick.value++
+    recordSpeedSample()
   }, 1000)
   uploadController.resumeUpload()
 
@@ -452,10 +559,14 @@ const startUpload = (uploadId, onProgress, onComplete, onError) => {
       onError
     )
   }
+  const shareNameFinal =
+    store.isGuest() && shareName.value.trim() === ''
+      ? t.value('guest.guest_user')
+      : shareName.value
   return uploadFilesInChunks(
     uploadBasket.value,
     uploadId,
-    shareName.value,
+    shareNameFinal,
     shareDescription.value,
     recipients.value,
     expiryDateFrom(expiryValue.value, expiryUnit.value),
@@ -552,7 +663,9 @@ const doTusUpload = async (uploadId) => {
           }
         }
         uploadBasket.value = []
-        shareName.value = ''
+        if (!store.isGuest()) {
+          shareName.value = ''
+        }
         shareDescription.value = ''
       },
       reportError
@@ -588,9 +701,10 @@ const resetUploadState = () => {
   activeUploads.value = {}
   uploadStartTime.value = null
   speedBaselineTime.value = null
-  speedBaselineBytes.value = 0
+  speedHistory.value = []
   accumulatedElapsedTime.value = 0
   lastKnownSpeed.value = 0
+  etaSmoothing = null
   uploadTick.value = 0
 }
 
@@ -601,7 +715,6 @@ const createShareURL = (longId) => {
 }
 
 const thankGuestForUpload = () => {
-  logout()
   store.setMode('thank_guest_for_upload')
 }
 
@@ -651,9 +764,10 @@ const togglePause = () => {
     speedBaselineTime.value = null // Stop time tracking while paused
     uploadController.pauseUpload()
   } else {
-    // Resuming: reset baseline for fresh speed calculation
+    // Resuming: reset baseline and start a fresh speed window so the
+    // measured throughput doesn't include the pause period
     speedBaselineTime.value = Date.now()
-    speedBaselineBytes.value = uploadedBytes.value
+    speedHistory.value = [{ t: Date.now(), bytes: uploadedBytes.value }]
     uploadController.resumeUpload()
   }
 }
@@ -772,10 +886,8 @@ const dropBoxRemoveActiveClass = (e) => {
   }
 }
 
-const handleDropzoneClick = (e) => {
-  if (e.target === dropzone.value) {
-    showFilePicker()
-  }
+const handleDropzoneClick = () => {
+  // Disabled intentionally: clicking empty space in the dropzone should not open the file picker.
 }
 
 
@@ -783,7 +895,13 @@ const fileTree = computed(() => filesByDirectory(uploadBasket.value))
 </script>
 
 <template>
-  <div class="upload-form">
+  <div class="upload-form" :class="{ 'is-uploading': currentlyUploading }">
+    <div
+      class="upload-invite-label"
+      v-if="store.getReverseShareLabel() && !currentlyUploading && !addingToShare"
+    >
+      {{ store.getReverseShareLabel() }}
+    </div>
     <template v-if="!currentlyUploading">
       <div class="buttons">
         <button type="button" class="upload-files block text-large" @click="showFilePicker">
@@ -800,6 +918,14 @@ const fileTree = computed(() => filesByDirectory(uploadBasket.value))
       </div>
     </template>
     <div v-else class="progress-bar-container">
+      <div class="progress-bar-header">
+        <div class="progress-bar-heading" v-if="store.getReverseShareLabel() && !addingToShare">
+          {{ store.getReverseShareLabel() }}
+        </div>
+        <div class="progress-bar-title">
+          {{ $t('uploading.title') }}
+        </div>
+      </div>
       <div class="progress-bar-text">
         <template v-if="uploadProgress < 100">
           <strong>{{ Math.round(uploadProgress) }}%</strong>
@@ -865,19 +991,20 @@ const fileTree = computed(() => filesByDirectory(uploadBasket.value))
       </div>
     </div>
 
-    <div class="input-container mb-0">
+    <div class="input-container guest-name-field mb-0" :class="{ 'is-guest': store.isGuest() && !addingToShare }">
+      <label v-if="store.isGuest() && !addingToShare" for="share-name">{{ t('auth.name') }}</label>
       <input
         type="text"
         v-model="shareName"
-        :placeholder="$t('Share Name')"
-        :aria-label="$t('Share Name')"
-        required
+        :placeholder="store.isGuest() && !addingToShare ? t('guest.your_name') : $t('Share Name')"
+        :aria-label="store.isGuest() && !addingToShare ? t('guest.your_name') : $t('Share Name')"
+        :required="!store.isGuest()"
+        :disabled="currentlyUploading && store.isGuest()"
         :class="{ error: errors.shareName }"
         class="mb-0"
         id="share-name"
         name="share-name"
         autocomplete="share-name"
-        v-if="!store.isGuest()"
       />
       <div class="error-message" v-if="errors.shareName">
         {{ errors.shareName }}
@@ -961,7 +1088,7 @@ const fileTree = computed(() => filesByDirectory(uploadBasket.value))
           </button>
         </div>
 
-        <div class="ps-0 col-auto" v-if="!addingToShare">
+        <div class="ps-0 col-auto" v-if="!addingToShare && !store.isGuest()">
           <button
             type="button" class="icon-only secondary" @click="openPasswordForm" aria-haspopup="dialog"
             :aria-label="$t('settings.title.share.password_protect')"

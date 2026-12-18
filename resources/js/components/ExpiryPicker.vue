@@ -51,6 +51,12 @@ const setValue = (event) => {
   emit('update:value', raw === '' ? '' : Number(raw))
 }
 
+const clampMinValue = () => {
+  if (props.value === '' || Number(props.value) < 1) {
+    emit('update:value', 1)
+  }
+}
+
 const setUnit = (event) => {
   const unit = event.target.value
   const converted = Math.max(1, Math.round((Number(props.value) * UNIT_DAYS[props.unit]) / UNIT_DAYS[unit]))
@@ -73,6 +79,7 @@ const setUnit = (event) => {
       :value="value"
       :aria-label="$t('uploader.expiry_amount')"
       @input="setValue"
+      @blur="clampMinValue"
     />
     <select :value="unit" :aria-label="$t('uploader.expiry_unit_label')" @change="setUnit">
       <option v-for="choice in units" :key="choice" :value="choice">

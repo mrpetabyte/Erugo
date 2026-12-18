@@ -190,23 +190,9 @@ const uploadBundledFiles = async (files, finishRequest, onProgress, onComplete, 
 
     // filePaths aren't needed for bundles, the paths are in the manifest
     const { url, body } = finishRequest([uploadResult.uploadId], {}, true)
-    const response = await fetchWithAuth(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${store.jwt}`
-      },
-      body: JSON.stringify(body)
-    })
-
-    if (!response.ok) {
-      const data = await response.json()
-      throw new Error(data.message || 'Failed to create share from bundle')
-    }
-
-    const data = await response.json()
+    const data = await postFinishRequest(url, body)
     console.log('[uploadBundledFiles] Share created successfully')
+    clearTusFingerprint(uploadResult.uploadUrl)
     onComplete(data)
   } catch (error) {
     console.error('[uploadBundledFiles] Error:', error)
@@ -273,21 +259,20 @@ const fetchWithAuth = async (url, options = {}) => {
           // Retry original request with new token
           return await fetch(url, options)
         } catch (refreshError) {
-          // If refresh fails, proceed to logout
+          // Refresh failed -> the session is gone, log out
+          store.setMultiple({
+            admin: false,
+            loggedIn: false,
+            jwt: '',
+            jwtExpires: null
+          })
+          throw new Error('Session expired. Please login again.')
         }
       }
 
-      // If we reach here, either:
-      // 1. It was a 403 without password change required
-      // 2. It was a 401 and token refresh failed
-      // In both cases, we log the user out
-      store.setMultiple({
-        admin: false,
-        loggedIn: false,
-        jwt: '',
-        jwtExpires: null
-      })
-      throw new Error('Session expired. Please login again.')
+      // 403 = authenticated but forbidden (e.g. non-admin on admin-only route).
+      // This is NOT a session problem, so do not log the user out.
+      throw new Error(responseData?.message || 'Forbidden')
     }
 
     // Handle other error status codes
@@ -606,7 +591,7 @@ export const revokeUserApiTokens = async (userId) => {
   return jsonOrThrow(response)
 }
 
-export const sendReverseShareInvite = async (email, name, message) => {
+export const sendReverseShareInvite = async (email, name, message, label) => {
   const response = await fetchWithAuth(`${apiUrl}/api/reverse-shares/invite`, {
     method: 'POST',
     headers: {
@@ -615,7 +600,8 @@ export const sendReverseShareInvite = async (email, name, message) => {
     body: JSON.stringify({
       recipient_name: name,
       recipient_email: email,
-      message: message
+      message: message,
+      label: label
     })
   })
   const data = await response.json()
@@ -625,12 +611,12 @@ export const sendReverseShareInvite = async (email, name, message) => {
   return data
 }
 
-export const acceptReverseShareInvite = async (token) => {
+export const acceptReverseShareInvite = async (inviteCode) => {
   const response = await fetch(`${apiUrl}/api/reverse-shares/accept`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token })
+    body: JSON.stringify({ invite_code: inviteCode })
   })
   const data = await response.json()
   if (!response.ok) {
@@ -688,6 +674,8 @@ export const logout = async () => {
     jwt: '',
     jwtExpires: null
   })
+
+  store.setReverseShareLabel(null)
 
   return true
 }
@@ -2138,7 +2126,11 @@ const buildAuthSuccessData = (data) => {
     jwt: data.data.access_token,
     mustChangePassword: decoded.must_change_password,
     guest: decoded.guest == 1 ? true : false,
-    restricted: decoded.restricted ? true : false
+    restricted: decoded.restricted ? true : false,
+    // undefined = key absent (login/refresh), so callers can distinguish
+    // "no label in this response, don't touch persisted value" from an
+    // explicit empty label (accept flow, where we must clear stale state).
+    inviteLabel: data.data.invite_label
   }
 }
 
@@ -2146,6 +2138,91 @@ const debouncedPasswordChangeRequired = debounce(() => store.showPasswordResetFo
 
 // Files at least this big are split into parts that upload at the same time.
 const PARALLEL_UPLOAD_MIN_FILE_SIZE = 256 * 1024 * 1024
+
+// Deduplicate concurrent token refreshes triggered by parallel tus streams.
+let tusTokenRefreshPromise = null
+const refreshTokenForTus = () => {
+  if (!tusTokenRefreshPromise) {
+    tusTokenRefreshPromise = refresh()
+      .then((refreshData) => {
+        store.authSuccess(refreshData)
+        return refreshData
+      })
+      .finally(() => {
+        tusTokenRefreshPromise = null
+      })
+  }
+  return tusTokenRefreshPromise
+}
+
+// Set when tusd answered 401 so the next tus request refreshes the token
+// even though the locally known expiry says it is still valid.
+let tusForceTokenRefresh = false
+
+// Retry schedule covering ~10 minutes so mobile uploads survive device sleep.
+const TUS_RETRY_DELAYS = [0, 1000, 3000, 5000, 10000, 15000, 30000, 30000, 60000, 60000, 60000, 60000, 60000, 60000, 60000]
+const TUS_MAX_UNAUTHORIZED_RETRIES = 2
+
+const shouldRetryTusRequest = (err, retryAttempt) => {
+  const status = err.originalResponse ? err.originalResponse.getStatus() : 0
+
+  // No response at all: network error, request killed while device slept, etc.
+  if (!status) return true
+
+  if (status === 401) return retryAttempt < TUS_MAX_UNAUTHORIZED_RETRIES
+
+  // Server errors, conflicts (offset mismatch) and locked uploads are transient.
+  return status >= 500 || status === 409 || status === 423
+}
+
+// Delays between attempts of the final create-share/add-files request (~5 min).
+const CREATE_SHARE_RETRY_DELAYS = [1000, 2000, 5000, 10000, 15000, 30000, 30000, 60000, 60000, 60000]
+const CREATE_SHARE_MAX_NOT_COMPLETED_RETRIES = 4
+
+const postFinishRequest = async (url, body) => {
+  let notCompletedRetries = 0
+
+  for (let attempt = 0; ; attempt++) {
+    const canRetry = attempt < CREATE_SHARE_RETRY_DELAYS.length
+    const wait = () => new Promise((resolve) => setTimeout(resolve, CREATE_SHARE_RETRY_DELAYS[attempt]))
+
+    let response
+    try {
+      response = await fetchWithAuth(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify(body)
+      })
+    } catch (error) {
+      // fetch rejects with a TypeError on network failures; anything else
+      // (e.g. session expired) is not worth retrying.
+      if (!(error instanceof TypeError) || !canRetry) {
+        throw error
+      }
+      await wait()
+      continue
+    }
+
+    if (response.ok) {
+      return response.json()
+    }
+
+    const data = await response.json().catch(() => ({}))
+    const errorMessage = data.message || 'Failed to create share from uploads'
+    const retryable =
+      response.status >= 500 ||
+      (errorMessage.includes('not found or not completed') &&
+        notCompletedRetries++ < CREATE_SHARE_MAX_NOT_COMPLETED_RETRIES)
+
+    if (!retryable || !canRetry) {
+      throw new Error(errorMessage)
+    }
+    await wait()
+  }
+}
 
 /**
  * Upload a single file using tus protocol
@@ -2196,13 +2273,15 @@ export const uploadFileWithTus = (file, onProgress, onComplete, onError, extraMe
     const upload = new tus.Upload(file, {
       endpoint: tusdEndpoint,
       httpStack: urlRewritingHttpStack,
-      retryDelays: [0, 1000, 3000, 5000],
+      retryDelays: TUS_RETRY_DELAYS,
+      onShouldRetry: shouldRetryTusRequest,
       chunkSize: 20 * 1024 * 1024, // 20MB chunks
       parallelUploads: parallelParts,
       removeFingerprintOnSuccess: true, // Clean up fingerprint after successful upload
       metadata: {
         filename: file.name,
         filetype: file.type || 'application/octet-stream',
+        filesize: String(file.size),
         ...extraMetadata
       },
       // The Authorization header is set in onBeforeRequest and nowhere else.
@@ -2210,20 +2289,28 @@ export const uploadFileWithTus = (file, onProgress, onComplete, onError, extraMe
       // one ("Bearer old, Bearer new"), since XHR adds to a header rather
       // than replacing it, and tusd would turn the upload away.
       //
-      // Before each request the token is refreshed if it's expired or about
-      // to be, so a long upload, and each retry, sends a current one.
+      // Before each request the token is refreshed if it's expired, about
+      // to be, or if tusd previously answered 401.
       onBeforeRequest: async function (req) {
-        const fiveMinutesFromNow = new Date(Date.now() + 5 * 60 * 1000)
+        const expiresSoon = store.jwtExpires && store.jwtExpires.getTime() < Date.now() + 5 * 60 * 1000
 
-        if (store.jwtExpires && store.jwtExpires < fiveMinutesFromNow) {
+        if (expiresSoon || tusForceTokenRefresh) {
           try {
-            store.authSuccess(await refresh())
+            await refreshTokenForTus()
+            tusForceTokenRefresh = false
           } catch (e) {
             // Send the token there is. If it has expired, tusd says so.
             console.error('[uploadFileWithTus] Failed to refresh token:', e)
           }
         }
-        req.setHeader('Authorization', `Bearer ${store.jwt}`)
+        if (store.jwt) {
+          req.setHeader('Authorization', `Bearer ${store.jwt}`)
+        }
+      },
+      onAfterResponse: function (req, res) {
+        if (res.getStatus() === 401) {
+          tusForceTokenRefresh = true
+        }
       },
       onError: (error) => {
         console.error('tus upload error:', error)
@@ -2586,55 +2673,23 @@ const uploadThenFinish = async (files, finishRequest, onProgress, onComplete, on
   })
 
   const uploadIds = results.map((r) => r.uploadId)
-  const maxRetries = 5
-  const baseDelayMs = 500
-  
   const { url, body } = finishRequest(uploadIds, filePaths, false)
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    try {
-      const response = await fetchWithAuth(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${store.jwt}`
-        },
-        body: JSON.stringify(body)
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        onComplete(data)
-        return
-      }
-
-      const data = await response.json()
-      const errorMessage = data.message || 'Failed to create share from uploads'
-
-      // Check if this is the "not completed" error - worth retrying
-      if (errorMessage.includes('not found or not completed') && attempt < maxRetries - 1) {
-        const delayMs = baseDelayMs * Math.pow(2, attempt) // 500ms, 1000ms, 2000ms, 4000ms
-        await new Promise((resolve) => setTimeout(resolve, delayMs))
-        continue
-      }
-
-      // Non-retryable error or out of retries
-      throw new Error(errorMessage)
-    } catch (error) {
-      // Network errors or thrown errors from above
-      if (attempt === maxRetries - 1) {
-        onError(error)
-        return
-      }
-
-      // If it's a network error, might be worth retrying
-      if (!error.message.includes('not found or not completed')) {
-        onError(error)
-        return
-      }
-    }
+  let data
+  try {
+    data = await postFinishRequest(url, body)
+  } catch (error) {
+    onError(error)
+    return
   }
+
+  results.forEach((r) => {
+    if (r.uploadUrl) {
+      clearTusFingerprint(r.uploadUrl)
+    }
+  })
+
+  onComplete(data)
 }
 
 // Notification channels. scope is 'user' for your own channels and 'instance'
