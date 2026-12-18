@@ -36,16 +36,14 @@ class sendExpiredWarningEmails implements ShouldQueue
 
     $shares = Share::where('expires_at', '<', now())
       ->where('sent_expired', false)
+      ->whereNotIn('status', ['pending_deletion', 'deleted'])
       ->get();
 
     foreach ($shares as $share) {
-      if (!$share->user) {
-        // Guest uploads / deleted-owner shares have no recipient - mark sent and skip
-        $share->sent_expired = true;
-        $share->save();
-        continue;
+      // The owner can be gone (shares.user_id is SET NULL on user delete): no mail, but still mark it processed.
+      if ($share->user && $share->user->email) {
+        sendEmail::dispatch($share->user->email, shareExpiredWarningMail::class, ['share' => $share]);
       }
-      sendEmail::dispatch($share->user->email, shareExpiredWarningMail::class, ['share' => $share]);
       $share->sent_expired = true;
       $share->save();
     }

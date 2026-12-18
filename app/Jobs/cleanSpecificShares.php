@@ -5,6 +5,8 @@ namespace App\Jobs;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use App\Models\Share;
+use App\Models\ReverseShareInvite;
+use App\Jobs\RecalculatePhysicalStorage;
 
 class cleanSpecificShares implements ShouldQueue
 {
@@ -24,18 +26,26 @@ class cleanSpecificShares implements ShouldQueue
     public function handle(): void
     {
         foreach ($this->shareIds as $shareId) {
-            $share = Share::where('id', $shareId)
-                ->where(function ($query) {
-                    $query->where('user_id', $this->userId)
-                        ->orWhereHas('invite', function ($inviteQuery) {
-                            $inviteQuery->where('user_id', $this->userId);
-                        });
-                })
-                ->first();
+            $share = Share::find($shareId);
+            if (!$share) {
+                continue;
+            }
+            // Direct owner
+            if ($share->user_id === $this->userId) {
+                $share->cleanFiles(true);
+                continue;
+            }
 
-            if ($share) {
+            // Reverse share: the user who sent the invite owns the invite, not
+            // the share. Prune lists these shares too, so clean them as well.
+            if ($share->invite_id &&
+                ReverseShareInvite::where('id', $share->invite_id)
+                    ->where('user_id', $this->userId)
+                    ->exists()) {
                 $share->cleanFiles(true);
             }
         }
+
+        RecalculatePhysicalStorage::dispatch();
     }
 }

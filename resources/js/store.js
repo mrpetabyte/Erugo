@@ -1,9 +1,11 @@
-import { reactive, nextTick } from 'vue'
-import { useToast } from 'vue-toastification'
+import { reactive } from 'vue'
 import mitt from 'mitt'
-import debounce from './debounce'
+import { domData } from './domData'
 const emitter = mitt()
-const toast = useToast()
+const livesharesAvailable = domData().liveshares_available === true
+// The server found a valid sign-in cookie, so the first refresh will most
+// likely succeed. Until it answers, show a loading state, not the login form.
+const sessionHint = domData().session_hint === true
 
 const uploadController = reactive({
   pause: false,
@@ -19,28 +21,17 @@ const store = reactive({
   userId: null,
   admin: false,
   guest: false,
+  restricted: false,
   jwt: null,
   jwtExpires: null,
   loggedIn: false,
+  authPending: sessionHint,
   settingsOpen: false,
   mode: 'upload',
   shareCode: null,
+  liveshareCode: null,
+  inviteToken: null,
   mustChangePassword: false,
-  bootstrapDone: false,
-  guestUploaderName: (() => {
-    try {
-      return localStorage.getItem('erugo_guest_name') || ''
-    } catch (e) {
-      return ''
-    }
-  })(),
-  reverseShareLabel: (() => {
-    try {
-      return localStorage.getItem('erugo_reverse_share_label') || null
-    } catch (e) {
-      return null
-    }
-  })(),
 
   setUserId(userId) {
     this.userId = parseInt(userId)
@@ -74,34 +65,25 @@ const store = reactive({
     this.shareCode = shareCode
   },
 
-  setBootstrapDone(bootstrapDone) {
-    this.bootstrapDone = bootstrapDone
+  setLiveshareCode(liveshareCode) {
+    this.liveshareCode = liveshareCode
   },
 
-  setGuestUploaderName(guestUploaderName) {
-    this.guestUploaderName = guestUploaderName
-    try {
-      localStorage.setItem('erugo_guest_name', guestUploaderName)
-    } catch (e) {
-      // ignore storage errors (e.g. private mode)
-    }
+  setRestricted(restricted) {
+    this.restricted = restricted
   },
 
-  setReverseShareLabel(label) {
-    this.reverseShareLabel = label || null
-    try {
-      if (label) {
-        localStorage.setItem('erugo_reverse_share_label', label)
-      } else {
-        localStorage.removeItem('erugo_reverse_share_label')
-      }
-    } catch (e) {
-      // ignore storage errors (e.g. private mode)
-    }
+  setInviteToken(inviteToken) {
+    this.inviteToken = inviteToken
   },
 
-  getReverseShareLabel() {
-    return this.reverseShareLabel
+  isRestricted() {
+    return this.restricted
+  },
+
+  // false unless the server was started with ERUGO_LIVESHARES=true
+  livesharesAvailable() {
+    return livesharesAvailable
   },
 
   setMultiple(data) {
@@ -119,12 +101,13 @@ const store = reactive({
     return this.loggedIn
   },
 
-  isGuest() {
-    return this.guest
+  // The startup sign-in check has finished, whichever way it went
+  finishAuthCheck() {
+    this.authPending = false
   },
 
-  getGuestUploaderName() {
-    return this.guestUploaderName
+  isGuest() {
+    return this.guest
   },
 
   authSuccess(data) {
@@ -137,13 +120,7 @@ const store = reactive({
     })
     this.mustChangePassword = data.mustChangePassword
     this.guest = data.guest
-    // Sync the label whenever the response explicitly carries an invite_label
-    // key (the accept flow): set it, or clear it when the invite has none.
-    // Login/refresh responses omit the key (undefined), so they leave the
-    // persisted label untouched -- this keeps the label across page reloads.
-    if (data.inviteLabel !== undefined) {
-      this.setReverseShareLabel(data.inviteLabel)
-    }
+    this.restricted = data.restricted || false
     this.logState()
   },
 
@@ -155,18 +132,7 @@ const store = reactive({
   showPasswordResetForm() {
     this.autoShowProfileEdit = true
     emitter.emit('showPasswordResetForm')
-  },
-
-  
+  }
 })
-
-const showResetPasswordToast = () => {
-  toast.error('You must change your password to continue')
-}
-
-const debouncedShowResetPasswordToast = debounce(showResetPasswordToast, 100)
-
-
-
 
 export { emitter, store, uploadController }
