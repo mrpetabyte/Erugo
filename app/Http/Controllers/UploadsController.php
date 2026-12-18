@@ -160,7 +160,7 @@ class UploadsController extends Controller
     // Use retry loop to handle race condition where post-finish hooks
     // may still be processing when this endpoint is called (especially with many small files)
     $expectedCount = count($request->uploadIds);
-    $maxRetries = 20;
+    $maxRetries = app()->runningUnitTests() ? 2 : 20;
     $sessions = null;
 
     for ($attempt = 0; $attempt < $maxRetries; $attempt++) {
@@ -175,8 +175,8 @@ class UploadsController extends Controller
       }
 
       if ($attempt < $maxRetries - 1) {
-        // Wait with exponential backoff: 100ms, 200ms, 400ms, 800ms
-        $delayMs = 100 * pow(2, $attempt);
+        // Cap backoff so 20 retries wait ~15s total instead of hours on missing sessions.
+        $delayMs = (int) min(1000, 100 * pow(2, $attempt));
         usleep($delayMs * 1000);
 
         Log::debug('Waiting for upload sessions to complete', [
