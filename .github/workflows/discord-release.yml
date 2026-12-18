@@ -32,6 +32,7 @@ concurrency:
 jobs:
   prepare:
     name: Build the message
+    if: github.repository == 'ErugoOSS/Erugo'
     runs-on: ubuntu-latest
     outputs:
       post: ${{ steps.message.outputs.post }}

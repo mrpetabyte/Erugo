@@ -54,11 +54,11 @@ jobs:
       - name: Check out
         uses: actions/checkout@v7
 
-      # Node 20 matches the node:20-alpine stage in docker/alpine/Dockerfile.
+      # Node 22 matches the node:22-alpine stage in docker/alpine/Dockerfile.
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
 
       - name: Install and build
