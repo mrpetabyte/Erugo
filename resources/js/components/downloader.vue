@@ -8,6 +8,8 @@ import {
   Loader2,
   Lock,
   Folder,
+  FolderOpen,
+  KeyRound,
   Download,
   LayoutGrid,
   List,
@@ -24,7 +26,7 @@ import {
 } from 'lucide-vue-next'
 import { getFileIcon } from './liveshare/fileHelpers'
 import FileName from './FileName.vue'
-import { getShare } from '../api'
+import { getShare, logout } from '../api'
 import { store } from '../store'
 import { setPageTitle } from '../pageTitle'
 import { domError } from '../domData'
@@ -85,6 +87,14 @@ const fetchShare = async () => {
       shareNotFound.value = true
     }
   }
+}
+
+const goToLogin = async () => {
+  // Remember where the user wanted to go so we can return after login
+  sessionStorage.setItem('post_login_redirect', window.location.pathname)
+  // End any active (guest) session so the login form is shown
+  await logout()
+  window.location.href = '/'
 }
 
 const password = ref('')
@@ -382,7 +392,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
     <template v-else-if="share">
       <header class="share-head">
-        <h1>{{ share.name }}</h1>
+        <h1><FolderOpen class="share-head-icon" aria-hidden="true" />{{ share.name }}</h1>
         <div class="share-facts">
           <span class="fact"><User />{{ $t('share.from', 'From {name}', { name: share.user.name }) }}</span>
           <span class="fact">
@@ -683,31 +693,39 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     </template>
 
     <template v-else>
-      <template v-if="shareExpired">
-        <h1>
-          <HeartCrack />
-          {{ $t('share.expired') }}
-        </h1>
-        <p>{{ $t('share.expired.message') }}</p>
-      </template>
-      <template v-else-if="downloadLimitReached">
-        <h1>
-          <TrendingDown />
-          {{ $t('share.download_limit_reached') }}
-        </h1>
-        <p>
-          {{ $t('share.download_limit_reached.message') }}
-        </p>
-      </template>
-      <template v-else-if="shareNotFound">
-        <div class="my-5">
-          <FileX />
-        </div>
-        <h1>
-          {{ $t('share.not_found') }}
-        </h1>
-      </template>
-      <h1 v-else>{{ $t('share.data_loading') }}</h1>
+      <div class="share-status">
+        <template v-if="shareExpired">
+          <h1>
+            <HeartCrack />
+            {{ $t('share.expired') }}
+          </h1>
+          <p>{{ $t('share.expired.message') }}</p>
+        </template>
+        <template v-else-if="downloadLimitReached">
+          <h1>
+            <TrendingDown />
+            {{ $t('share.download_limit_reached') }}
+          </h1>
+          <p>
+            {{ $t('share.download_limit_reached.message') }}
+          </p>
+        </template>
+        <template v-else-if="shareNotFound">
+          <div class="my-5">
+            <FileX />
+          </div>
+          <h1>
+            {{ $t('share.not_found') }}
+          </h1>
+          <div class="download-button-container">
+            <button class="download-button" @click="goToLogin">
+              <KeyRound aria-hidden="true" />
+              {{ $t('share.not_found.login') }}
+            </button>
+          </div>
+        </template>
+        <h1 v-else>{{ $t('share.data_loading') }}</h1>
+      </div>
     </template>
   </div>
 </template>
@@ -768,6 +786,9 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   flex-shrink: 0;
 
   h1 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     color: var(--panel-text-color);
     font-size: 28px;
     font-weight: 650;
@@ -775,6 +796,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     line-height: 1.15;
     margin: 0 0 14px;
     overflow-wrap: anywhere;
+
+    .share-head-icon {
+      flex: none;
+      width: 26px;
+      height: 26px;
+    }
   }
 }
 
