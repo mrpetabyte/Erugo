@@ -1,14 +1,11 @@
 import { ref } from 'vue'
 
 // The visitor menu uses native names. Administrators see translated names.
+// Fork note: this fork only maintains English and German translations,
+// so the selector is intentionally limited to these two languages.
 export const languages = [
   { code: 'en', name: 'English', label: 'english', flag: 'gb' },
-  { code: 'de', name: 'Deutsch', label: 'german', flag: 'de' },
-  { code: 'fr', name: 'Français', label: 'french', flag: 'fr' },
-  { code: 'it', name: 'Italiano', label: 'italian', flag: 'it' },
-  { code: 'nl', name: 'Nederlands', label: 'dutch', flag: 'nl' },
-  { code: 'pt', name: 'Português (Portugal)', label: 'portuguese', flag: 'pt' },
-  { code: 'pt-BR', name: 'Português (Brasil)', label: 'portuguese_brazil', flag: 'br' }
+  { code: 'de', name: 'Deutsch', label: 'german', flag: 'de' }
 ]
 
 export function languageOptions(preferred, configured) {

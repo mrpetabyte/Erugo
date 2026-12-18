@@ -28,7 +28,11 @@ function parameters(message) {
 
 const dir = 'resources/js/i18n'
 const files = readdirSync(dir).filter(name => name.endsWith('.json'))
-assert.deepEqual(files.sort(), languages.map(({ code }) => code + '.json').sort())
+// Fork policy: unmaintained locales (fr, it, nl, pt, pt-BR) may remain on disk,
+// so only require catalogue files for every actively supported language.
+for (const { code } of languages) {
+  assert(files.includes(code + '.json'), `Missing translation file for ${code}`)
+}
 const catalogs = Object.fromEntries(languages.map(({ code }) => [
   code, JSON.parse(readFileSync(`${dir}/${code}.json`, 'utf8'))
 ]))
@@ -85,7 +89,8 @@ assert.equal(probe.t('share.files.count', { value: 2 }), '2 files')
 await probe.changeLanguage('fr')
 assert.equal(probe.t('settings.cancel'), 'Cancel')
 probe.stop()
-assert.equal(languageOptions('unknown', 'pt-BR').language, 'pt-BR')
+assert.equal(languageOptions('unknown', 'de').language, 'de')
+assert.equal(languageOptions('unknown', 'pt-BR').language, 'en')
 assert.equal(languageOptions('unknown', null).language, 'en')
 assert.equal(localeFor('pt', 'pt-BR'), 'pt-PT')
 assert.equal(localeFor('pt-BR', 'pt-PT'), 'pt-BR')

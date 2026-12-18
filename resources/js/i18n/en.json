@@ -448,7 +448,10 @@
   "full_name": "Full Name",
   "guest": {
     "upload_success": "Upload Successful!",
-    "upload_success_message": "The person who requested these files will receive an email with a download link."
+    "upload_success_message": "The person who requested these files will receive an email with a download link.",
+    "your_name": "Your name for attribution (optional)",
+    "guest_user": "Guest User (anonymous)",
+    "upload_more": "Upload More Files"
   },
   "invite": {
     "labels": {
@@ -463,7 +466,19 @@
   "processing_uploaded_files": "Processing uploaded files",
   "reverse_invite_send": {
     "error": "Could not send the file request",
-    "success": "File request sent"
+    "success": "File request sent",
+    "mode_link": "Link",
+    "mode_email": "E-mail",
+    "label": "Label",
+    "label_placeholder": "e.g. Project files",
+    "your_link": "Your upload link",
+    "copy": "Copy",
+    "copied": "Copied!",
+    "create_link": "Create Link",
+    "label_required": "Please provide a label",
+    "email_required": "Please enter a recipient email",
+    "name_required": "Please enter a recipient name",
+    "no_account_error": "No account found for this email"
   },
   "liveshare": {
     "loading": "Loading Liveshare…",
@@ -1975,7 +1990,8 @@
     "passwordNotProtected": "Open",
     "passwordProtected": "Password protected",
     "never": "Never",
-    "never_expires": "Never expires"
+    "never_expires": "Never expires",
+    "not_found.login": "Log in to your account"
   },
   "total_size": "Total Size",
   "upload": {
@@ -2037,7 +2053,8 @@
     "upload_failed": "Upload failed. {reason}"
   },
   "uploading": {
-    "files": "{value, plural, one {Uploading # file} other {Uploading # files}}"
+    "files": "{value, plural, one {Uploading # file} other {Uploading # files}}",
+    "title": "Uploading..."
   },
   "warnings": {
     "how_to_fix": "How to fix",
