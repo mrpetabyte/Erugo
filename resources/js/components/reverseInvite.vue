@@ -1,33 +1,27 @@
 <script setup>
-import { ref, defineExpose } from 'vue'
+import { ref } from 'vue'
 import { useTranslate } from '@tolgee/vue'
-import { MessageCircleMore, Link2, Mail, CircleX, Copy, Check } from 'lucide-vue-next'
+import { MailPlus, Link2, Mail, Copy, Check, CircleX } from 'lucide-vue-next'
 import { sendReverseShareInvite } from '../api'
 import { useToast } from 'vue-toastification'
 import { domData } from '../domData'
+import { useBusy } from '../composables/useBusy'
+import BusyButton from './busyButton.vue'
+import SlideUpSheet from './SlideUpSheet.vue'
+
 const { t } = useTranslate()
 const toast = useToast()
-const reverseInviteActive = ref(false)
+const { busy: sending, run } = useBusy()
+const open = ref(false)
 const mode = ref('link')
-const invite = ref({
-  label: '',
-  email: '',
-  name: '',
-  message: ''
-})
+const emptyInvite = () => ({ label: '', email: '', name: '', message: '' })
+const invite = ref(emptyInvite())
 const generatedLink = ref('')
 const linkCopied = ref(false)
 const errors = ref({})
-const submitting = ref(false)
-
-const reverseInviteClickOutside = (event) => {
-  if (!event.target.closest('.user-form')) {
-    reverseInviteActive.value = false
-  }
-}
 
 const resetForm = () => {
-  invite.value = { label: '', email: '', name: '', message: '' }
+  invite.value = emptyInvite()
   errors.value = {}
   generatedLink.value = ''
   linkCopied.value = false
@@ -38,10 +32,9 @@ const buildInviteLink = (inviteCode) => {
   return `${appUrl}/?invite_code=${inviteCode}`
 }
 
-const sendReverseInvite = async () => {
+const sendReverseInvite = () => run(async () => {
   errors.value = {}
   const isLinkMode = mode.value === 'link'
-
   const label = isLinkMode ? invite.value.label.trim() : ''
 
   if (isLinkMode && !label) {
@@ -59,7 +52,6 @@ const sendReverseInvite = async () => {
     return
   }
 
-  submitting.value = true
   try {
     const result = await sendReverseShareInvite(
       isLinkMode ? '' : invite.value.email.trim(),
@@ -71,20 +63,18 @@ const sendReverseInvite = async () => {
       const inviteCode = result?.data?.invite?.invite_code
       generatedLink.value = buildInviteLink(inviteCode)
     } else {
-      reverseInviteActive.value = false
+      open.value = false
+      resetForm()
       toast.success(t.value('reverse_invite_send.success'))
     }
   } catch (error) {
-    console.error(error)
     if (error.message === 'No account found for this email') {
       toast.error(t.value('reverse_invite_send.no_account_error'))
     } else {
       toast.error(error.message || t.value('reverse_invite_send.error'))
     }
-  } finally {
-    submitting.value = false
   }
-}
+})
 
 const copyLink = async () => {
   try {
@@ -93,75 +83,76 @@ const copyLink = async () => {
     setTimeout(() => {
       linkCopied.value = false
     }, 1500)
-  } catch (e) {
-    console.error(e)
+  } catch {
+    toast.error(t.value('settings.myShares.link_copy_failed'))
   }
 }
 
-const showReverseInviteForm = () => {
-  resetForm()
-  mode.value = 'link'
-  reverseInviteActive.value = true
-}
-
 defineExpose({
-  showReverseInviteForm
+  showReverseInviteForm: () => {
+    resetForm()
+    mode.value = 'link'
+    open.value = true
+  }
 })
 </script>
 
 <template>
-  <div class="user-form-overlay" :class="{ active: reverseInviteActive }" @click="reverseInviteClickOutside">
-    <div class="user-form">
-      <h2>
-        <MessageCircleMore />
-        {{ $t('settings.title.reverse_invite') }}
-      </h2>
-      <p>{{ $t('settings.reverse_invite.description') }}</p>
-
-      <div class="mode-toggle">
+  <SlideUpSheet
+    v-model:open="open"
+    :description="$t('settings.reverse_invite.description')"
+    :before-close="() => !sending"
+  >
+    <template #title><MailPlus aria-hidden="true" />{{ $t('settings.title.reverse_invite') }}</template>
+    <form id="reverse-invite" class="sheet-form" @submit.prevent="sendReverseInvite">
+      <div class="mode-toggle" role="group">
         <button
           type="button"
           class="mode-toggle-btn"
           :class="{ active: mode === 'link' }"
+          :aria-pressed="mode === 'link'"
+          :disabled="sending"
           @click="mode = 'link'"
         >
-          <Link2 />
+          <Link2 aria-hidden="true" />
           {{ $t('reverse_invite_send.mode_link') }}
         </button>
         <button
           type="button"
           class="mode-toggle-btn"
           :class="{ active: mode === 'email' }"
+          :aria-pressed="mode === 'email'"
+          :disabled="sending"
           @click="mode = 'email'"
         >
-          <Mail />
+          <Mail aria-hidden="true" />
           {{ $t('reverse_invite_send.mode_email') }}
         </button>
       </div>
 
       <template v-if="mode === 'link'">
-        <div class="input-container">
-          <label for="edit_invite_label">{{ $t('reverse_invite_send.label') }}</label>
+        <label>
+          {{ $t('reverse_invite_send.label') }}
           <input
             type="text"
-            v-model="invite.label"
-            id="edit_invite_label"
-            :placeholder="$t('reverse_invite_send.label_placeholder')"
+            v-model.trim="invite.label"
+            data-autofocus
+            maxlength="255"
             required
+            :placeholder="$t('reverse_invite_send.label_placeholder')"
             :class="{ error: errors.label }"
+            :disabled="sending"
           />
-          <div class="error-message" v-if="errors.label">
-            {{ errors.label }}
-          </div>
-        </div>
+          <span class="error-message" v-if="errors.label">{{ errors.label }}</span>
+        </label>
 
         <div class="link-result" v-if="generatedLink">
           <div class="link-result-label">{{ $t('reverse_invite_send.your_link') }}</div>
           <div class="link-result-value">
             <span class="link-url">{{ generatedLink }}</span>
             <button type="button" class="copy-link" @click="copyLink">
-              <Check v-if="linkCopied" />
-              <Copy v-else />
+              <Check v-if="linkCopied" aria-hidden="true" />
+              <Copy v-else aria-hidden="true" />
               {{ linkCopied ? $t('reverse_invite_send.copied') : $t('reverse_invite_send.copy') }}
             </button>
           </div>
@@ -169,127 +160,65 @@ defineExpose({
       </template>
 
       <template v-else>
-        <div class="input-container">
-          <label for="edit_user_email">{{ $t('settings.users.email') }}</label>
+        <label>
+          {{ $t('settings.users.email') }}
           <input
             type="email"
-            v-model="invite.email"
-            id="edit_user_email"
-            :placeholder="$t('settings.users.email')"
+            v-model.trim="invite.email"
+            data-autofocus
+            maxlength="255"
             required
             :class="{ error: errors.email }"
+            :disabled="sending"
           />
-          <div class="error-message" v-if="errors.email">
-            {{ errors.email }}
-          </div>
-        </div>
-        <div class="input-container">
-          <label for="edit_user_name">{{ $t('settings.users.name') }}</label>
+          <span class="error-message" v-if="errors.email">{{ errors.email }}</span>
+        </label>
+        <label>
+          {{ $t('settings.users.name') }}
           <input
             type="text"
-            v-model="invite.name"
-            id="edit_user_name"
-            :placeholder="$t('settings.users.name')"
+            v-model.trim="invite.name"
+            maxlength="255"
             required
             :class="{ error: errors.name }"
+            :disabled="sending"
           />
-          <div class="error-message" v-if="errors.name">
-            {{ errors.name }}
-          </div>
-        </div>
-        <div class="input-container">
-          <label for="edit_user_message">{{ $t('invite.labels.message') }}</label>
-          <textarea
-            v-model="invite.message"
-            id="edit_user_message"
-            :placeholder="$t('invite.message')"
-          ></textarea>
-        </div>
+          <span class="error-message" v-if="errors.name">{{ errors.name }}</span>
+        </label>
+        <label>
+          {{ $t('invite.labels.message') }}
+          <textarea v-model="invite.message" :placeholder="$t('invite.message')" rows="3" :disabled="sending"></textarea>
+        </label>
       </template>
-
-      <div class="button-bar">
-        <button @click="sendReverseInvite" :disabled="submitting">
-          <Link2 v-if="mode === 'link'" />
-          <Mail v-else />
-          {{ mode === 'link' ? $t('reverse_invite_send.create_link') : $t('button.reverse_share_invite_send') }}
-        </button>
-        <button class="secondary close-button" @click="reverseInviteActive = false">
-          <CircleX />
-          {{ $t('settings.close') }}
-        </button>
-      </div>
-    </div>
-  </div>
+    </form>
+    <template #footer-end>
+      <BusyButton
+        type="submit"
+        form="reverse-invite"
+        :busy="sending"
+        :disabled="mode === 'link' ? !invite.label.trim() : (!invite.email.trim() || !invite.name.trim())"
+      >
+        <template #icon>
+          <Link2 v-if="mode === 'link'" aria-hidden="true" />
+          <Mail v-else aria-hidden="true" />
+        </template>
+        {{ mode === 'link' ? $t('reverse_invite_send.create_link') : $t('button.reverse_share_invite_send') }}
+      </BusyButton>
+      <button type="button" class="secondary" :disabled="sending" @click="open = false">
+        <CircleX aria-hidden="true" />{{ $t('settings.cancel') }}
+      </button>
+    </template>
+  </SlideUpSheet>
 </template>
 
 <style scoped lang="scss">
-.user-form-overlay {
-  border-radius: 10px 10px 0 0;
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: var(--overlay-background-color);
-  backdrop-filter: blur(10px);
-  z-index: 230;
-  opacity: 0;
-  pointer-events: none;
-  transition: all 0.3s ease;
-
-  h2 {
-    margin-bottom: 10px;
-    font-size: 24px;
-    color: var(--panel-text-color);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    svg {
-      width: 24px;
-      height: 24px;
-      margin-right: 10px;
-    }
-  }
-  .user-form {
-    position: absolute;
-    bottom: 0;
-    left: 50%;
-    transform: translate(-50%, 100%);
-    width: min(500px, 100vw);
-    background: var(--panel-background-color);
-    color: var(--panel-text-color);
-    padding: 20px;
-    border-radius: 10px 10px 0 0;
-    box-shadow: 0 0 100px 0 rgba(0, 0, 0, 0.5);
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: flex-start;
-    gap: 10px;
-    transition: all 0.3s ease;
-    padding-bottom: 20px;
-    button {
-      display: block;
-      width: 100%;
-    }
-  }
-
-  &.active {
-    opacity: 1;
-    pointer-events: auto;
-    .user-form {
-      transform: translate(-50%, 0%);
-    }
-  }
-}
-
 .mode-toggle {
   width: 100%;
   display: flex;
   gap: 8px;
 
   .mode-toggle-btn {
+    flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;

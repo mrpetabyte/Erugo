@@ -1,9 +1,11 @@
-import { reactive, nextTick } from 'vue'
-import { useToast } from 'vue-toastification'
+import { reactive } from 'vue'
 import mitt from 'mitt'
-import debounce from './debounce'
+import { domData } from './domData'
 const emitter = mitt()
-const toast = useToast()
+const livesharesAvailable = domData().liveshares_available === true
+// The server found a valid sign-in cookie, so the first refresh will most
+// likely succeed. Until it answers, show a loading state, not the login form.
+const sessionHint = domData().session_hint === true
 
 const uploadController = reactive({
   pause: false,
@@ -19,12 +21,16 @@ const store = reactive({
   userId: null,
   admin: false,
   guest: false,
+  restricted: false,
   jwt: null,
   jwtExpires: null,
   loggedIn: false,
+  authPending: sessionHint,
   settingsOpen: false,
   mode: 'upload',
   shareCode: null,
+  liveshareCode: null,
+  inviteToken: null,
   mustChangePassword: false,
   bootstrapDone: false,
   guestUploaderName: (() => {
@@ -74,6 +80,18 @@ const store = reactive({
     this.shareCode = shareCode
   },
 
+  setLiveshareCode(liveshareCode) {
+    this.liveshareCode = liveshareCode
+  },
+
+  setRestricted(restricted) {
+    this.restricted = restricted
+  },
+
+  setInviteToken(inviteToken) {
+    this.inviteToken = inviteToken
+  },
+
   setBootstrapDone(bootstrapDone) {
     this.bootstrapDone = bootstrapDone
   },
@@ -104,6 +122,15 @@ const store = reactive({
     return this.reverseShareLabel
   },
 
+  isRestricted() {
+    return this.restricted
+  },
+
+  // false unless the server was started with ERUGO_LIVESHARES=true
+  livesharesAvailable() {
+    return livesharesAvailable
+  },
+
   setMultiple(data) {
     const keys = Object.keys(data)
     keys.forEach(key => {
@@ -117,6 +144,11 @@ const store = reactive({
 
   isLoggedIn() {
     return this.loggedIn
+  },
+
+  // The startup sign-in check has finished, whichever way it went
+  finishAuthCheck() {
+    this.authPending = false
   },
 
   isGuest() {
@@ -137,6 +169,7 @@ const store = reactive({
     })
     this.mustChangePassword = data.mustChangePassword
     this.guest = data.guest
+    this.restricted = data.restricted || false
     // Sync the label whenever the response explicitly carries an invite_label
     // key (the accept flow): set it, or clear it when the invite has none.
     // Login/refresh responses omit the key (undefined), so they leave the
@@ -155,18 +188,7 @@ const store = reactive({
   showPasswordResetForm() {
     this.autoShowProfileEdit = true
     emitter.emit('showPasswordResetForm')
-  },
-
-  
+  }
 })
-
-const showResetPasswordToast = () => {
-  toast.error('You must change your password to continue')
-}
-
-const debouncedShowResetPasswordToast = debounce(showResetPasswordToast, 100)
-
-
-
 
 export { emitter, store, uploadController }

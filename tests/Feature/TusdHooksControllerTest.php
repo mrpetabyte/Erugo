@@ -16,16 +16,25 @@ class TusdHooksControllerTest extends TestCase
     use RefreshDatabase;
 
     private const MAX_SIZE = 1073741824; // 1 GB (max_share_size=1, unit=GB)
+    private const HOOK_KEY = 'test-hook-key';
 
     protected function setUp(): void
     {
         parent::setUp();
 
-        config(['jwt.secret' => str_repeat('test-jwt-secret-', 4)]);
+        config([
+            'jwt.secret' => str_repeat('test-jwt-secret-', 4),
+            'services.tusd.hook_secret' => self::HOOK_KEY,
+        ]);
 
         Setting::create(['key' => 'max_share_size', 'value' => '1', 'group' => 'system.shares']);
         Setting::create(['key' => 'max_share_size_unit', 'value' => 'GB', 'group' => 'system.shares']);
         app(SettingsService::class)->clearCache();
+    }
+
+    private function postHook(array $payload)
+    {
+        return $this->postJson('/api/tusd-hooks', $payload, ['Hook-Secret' => self::HOOK_KEY]);
     }
 
     private function tokenFor(User $user): string
@@ -75,7 +84,7 @@ class TusdHooksControllerTest extends TestCase
 
     public function test_pre_create_rejects_missing_token_with_hook_response(): void
     {
-        $response = $this->postJson('/api/tusd-hooks', $this->hookPayload('pre-create'));
+        $response = $this->postHook($this->hookPayload('pre-create'));
 
         $response->assertOk();
         $response->assertJsonPath('RejectUpload', true);
@@ -84,7 +93,7 @@ class TusdHooksControllerTest extends TestCase
 
     public function test_pre_create_rejects_invalid_token_with_hook_response(): void
     {
-        $response = $this->postJson('/api/tusd-hooks', $this->hookPayload('pre-create', [], 'not-a-token'));
+        $response = $this->postHook($this->hookPayload('pre-create', [], 'not-a-token'));
 
         $response->assertOk();
         $response->assertJsonPath('RejectUpload', true);
@@ -95,8 +104,7 @@ class TusdHooksControllerTest extends TestCase
     {
         $user = User::factory()->create();
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('pre-create', ['Size' => self::MAX_SIZE - 1], $this->tokenFor($user))
         );
 
@@ -109,8 +117,7 @@ class TusdHooksControllerTest extends TestCase
     {
         $user = User::factory()->create();
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('pre-create', ['Size' => self::MAX_SIZE + 1], $this->tokenFor($user))
         );
 
@@ -125,8 +132,7 @@ class TusdHooksControllerTest extends TestCase
         $this->stagedSession($user, 'b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', 500 * 1024 * 1024);
         $this->stagedSession($user, 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', 400 * 1024 * 1024);
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('pre-create', ['Size' => 200 * 1024 * 1024], $this->tokenFor($user))
         );
 
@@ -146,8 +152,7 @@ class TusdHooksControllerTest extends TestCase
         $this->stagedSession($user, 'b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', 500 * 1024 * 1024);
         $this->stagedSession($user, 'c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', 400 * 1024 * 1024);
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('pre-create', [
                 'IsPartial' => true,
                 'Size' => 200 * 1024 * 1024,
@@ -169,8 +174,7 @@ class TusdHooksControllerTest extends TestCase
         $user = User::factory()->create();
 
         // The partial itself is small, but the full file exceeds the limit.
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('pre-create', [
                 'IsPartial' => true,
                 'Size' => 100 * 1024 * 1024,
@@ -187,25 +191,29 @@ class TusdHooksControllerTest extends TestCase
         $response->assertJsonPath('HTTPResponse.StatusCode', 413);
     }
 
-    public function test_post_create_skips_partial_uploads(): void
+    public function test_post_create_tracks_partial_uploads_without_creating_files(): void
     {
         $user = User::factory()->create();
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('post-create', ['IsPartial' => true], $this->tokenFor($user))
         );
 
         $response->assertOk();
-        $this->assertSame(0, UploadSession::count());
+        // v0.5.0 tracks partial uploads with status 'partial' so the final upload
+        // can verify ownership (preventing cross-user partial hijacking).
+        $session = UploadSession::first();
+        $this->assertNotNull($session);
+        $this->assertSame('partial', $session->status);
+        $this->assertNull($session->file_id);
+        $this->assertSame(0, File::count());
     }
 
     public function test_post_create_creates_session_for_regular_upload(): void
     {
         $user = User::factory()->create();
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('post-create', ['Size' => 12345], $this->tokenFor($user))
         );
 
@@ -223,8 +231,7 @@ class TusdHooksControllerTest extends TestCase
     {
         $user = User::factory()->create();
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('post-finish', ['IsPartial' => true], $this->tokenFor($user))
         );
 
@@ -238,8 +245,7 @@ class TusdHooksControllerTest extends TestCase
         $user = User::factory()->create();
         $session = $this->stagedSession($user, 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', 12345, 'pending');
 
-        $response = $this->postJson(
-            '/api/tusd-hooks',
+        $response = $this->postHook(
             $this->hookPayload('post-finish', ['Size' => 12345], $this->tokenFor($user))
         );
 

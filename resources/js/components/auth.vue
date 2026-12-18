@@ -1,10 +1,14 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { sanitizeSvg } from '../lib/sanitize'
 import { getApiUrl } from '../utils'
 import { useToast } from 'vue-toastification'
 import { domData } from '../domData'
 import { KeyRound, Fingerprint, UserPlus, Mail, ArrowLeft } from 'lucide-vue-next'
 import { store } from '../store'
+import TwoFactorChallenge from './TwoFactorChallenge.vue'
+import TwoFactorSetup from './TwoFactorSetup.vue'
+import { passkeysSupported, passkeyAutofillSupported, getPasskeyAssertion } from '../webauthn'
 import {
   login,
   refresh,
@@ -17,7 +21,9 @@ import {
   getRegistrationSettings,
   registerUser,
   verifyEmail,
-  resendVerificationCode
+  resendVerificationCode,
+  passkeyLoginOptions,
+  passkeyLogin
 } from '../api'
 
 import { useTranslate } from '@tolgee/vue'
@@ -38,7 +44,9 @@ const haveResetToken = ref(false)
 const resetToken = ref('')
 const waitingForRedirect = ref(false)
 const authProviders = ref([])
+const authProvidersLoaded = ref(false)
 const reverseShareToken = ref('')
+const emailInput = ref(null)
 
 // Reverse share invite by ID (for existing users)
 const pendingInviteId = ref(null)
@@ -53,6 +61,54 @@ const isRegistering = ref(false)
 const isVerifying = ref(false)
 const isResending = ref(false)
 
+// Set when the password was right but the account has two-factor
+// authentication: { two_factor_token, methods, expires_in }
+const twoFactorChallenge = ref(null)
+// Set when the admin requires two-factor and the account has none yet:
+// { setup_token, expires_in }
+const twoFactorSetup = ref(null)
+// The challenge or setup came from a password reset rather than the login form.
+const twoFactorAfterReset = ref(false)
+
+// Signing in with just a passkey, when the admin has turned it on.
+const passkeyLoginEnabled = domData().passkey_login_enabled === true && passkeysSupported()
+const passkeyBusy = ref(false)
+// The background request that offers passkeys in the email field's autofill.
+let autofillAbort = null
+let autofillTimer = null
+// Times in a row the request failed before anyone picked a passkey.
+let autofillFailures = 0
+const autofillSupported = passkeyLoginEnabled ? passkeyAutofillSupported() : Promise.resolve(false)
+
+// Which ways to sign in the page shows (System › Auth › Login page):
+// - all: the email form, then the provider and passkey buttons
+// - providers_only: only the provider and passkey buttons
+// - providers_first: the buttons, and "Use email" brings up the email form
+// Thanks to @xxiten for the idea (https://github.com/ErugoOSS/Erugo/issues/328).
+const loginPageMode = ['providers_only', 'providers_first'].includes(domData().login_page_mode)
+  ? domData().login_page_mode
+  : 'all'
+
+// "Use email" was pressed, or the link has ?login=email. The link is how an
+// admin still gets the email form on providers_only when a provider is broken.
+const emailFormRequested = ref(new URLSearchParams(window.location.search).get('login') === 'email')
+
+const showEmailForm = computed(() => {
+  if (loginPageMode === 'all' || emailFormRequested.value) return true
+  if (passkeyLoginEnabled) return false
+  // Nothing to show until we know which providers there are. With none,
+  // the email form is the only way in, so show it whatever the setting says.
+  return authProvidersLoaded.value && authProviders.value.length === 0
+})
+
+const requestEmailForm = async () => {
+  emailFormRequested.value = true
+  await nextTick()
+  emailInput.value?.focus()
+}
+
+onUnmounted(() => stopPasskeyAutofill())
+
 onMounted(async () => {
   const token = domData().token
   if (token) {
@@ -63,7 +119,7 @@ onMounted(async () => {
   // Parse URL parameters FIRST (before any async operations)
   // This ensures invite_id is set before attemptRefresh() completes
   const urlParams = new URLSearchParams(window.location.search)
-
+  
   // Check for invite_id (for existing users who need to log in)
   const inviteId = urlParams.get('invite_id')
   if (inviteId) {
@@ -73,34 +129,40 @@ onMounted(async () => {
     window.history.replaceState({}, document.title, window.location.pathname)
   }
 
-  // Determine the initial auth state before revealing the UI, so we can show a
-  // loading screen instead of flashing the login form.
+  // Determine the initial auth state before revealing the UI, so the splash
+  // screen stays up until refresh or invite_code acceptance finishes.
   reverseShareToken.value = urlParams.get('invite_code')
-  if (reverseShareToken.value) {
-    try {
-      const authData = await acceptReverseShareInvite(reverseShareToken.value)
-      // The accept response already contains a valid access token + guest auth data
-      store.authSuccess(authData)
-      // TODO: Disabled the "invite accepted" toast for guest reverse-share links.
-      // It is redundant since the guest already knows the invite was accepted
-      // the moment they clicked the link. Re-enable with:
-      //   toast.success(t.value('auth.invite_accepted'))
-      //remove the invite token from the url
-      window.history.replaceState({}, document.title, window.location.pathname)
-    } catch (error) {
-      //remove the invite token from the url
-      window.history.replaceState({}, document.title, window.location.pathname)
-      toast.error(t.value('auth.failed_to_accept_invite'))
+  try {
+    if (reverseShareToken.value) {
+      try {
+        const authData = await acceptReverseShareInvite(reverseShareToken.value)
+        // The accept response already contains a valid access token + guest auth data
+        store.authSuccess(authData)
+        window.history.replaceState({}, document.title, window.location.pathname)
+      } catch (error) {
+        window.history.replaceState({}, document.title, window.location.pathname)
+        toast.error(t.value('auth.failed_to_accept_invite'))
+      } finally {
+        store.finishAuthCheck()
+      }
+    } else {
+      // If the user is already logged in, this will also accept any pending invite by ID
+      await attemptRefresh()
     }
-  } else {
-    // If the user is already logged in, this will also accept any pending invite by ID
-    await attemptRefresh()
+  } finally {
+    store.setBootstrapDone(true)
   }
-  store.setBootstrapDone(true)
 
-  getAvailableAuthProviders().then((data) => {
-    authProviders.value = data
-  })
+  startPasskeyAutofill()
+
+  getAvailableAuthProviders()
+    .then((data) => {
+      authProviders.value = data
+    })
+    .catch(() => {})
+    .finally(() => {
+      authProvidersLoaded.value = true
+    })
 
   // Check if self-registration is enabled
   try {
@@ -119,33 +181,190 @@ const attemptLogin = async () => {
   }
 
   try {
-    const data = await login(email.value, password.value)
-    store.authSuccess(data)
-    toast.success(t.value('auth.login_successful'))
-
-    // Return the user to where they came from (e.g. a share link that required login)
-    const postLoginRedirect = sessionStorage.getItem('post_login_redirect')
-    if (postLoginRedirect) {
-      sessionStorage.removeItem('post_login_redirect')
-      window.location.href = postLoginRedirect
+    await finishLogin(await login(email.value, password.value))
+  } catch (error) {
+    if (error.code === 'TWO_FACTOR_REQUIRED') {
+      twoFactorChallenge.value = error.data
       return
     }
-
-    // If there's a pending invite, accept it after successful login
-    if (hasInviteIdPending.value && pendingInviteId.value) {
-      try {
-        await acceptReverseShareInviteById(pendingInviteId.value)
-        toast.success(t.value('auth.invite_accepted'))
-      } catch (inviteError) {
-        toast.error(t.value('auth.failed_to_accept_invite'))
-      } finally {
-        hasInviteIdPending.value = false
-        pendingInviteId.value = null
-      }
+    if (error.code === 'TWO_FACTOR_SETUP_REQUIRED') {
+      twoFactorSetup.value = error.data
+      return
     }
-  } catch (error) {
+    if (error.code === 'EMAIL_NOT_VERIFIED') {
+      // Right password, but the email was never verified. Older versions
+      // let these accounts log in anyway.
+      showEmailVerification(email.value)
+      return
+    }
     toast.error(t.value('auth.invalid_email_or_password'))
   }
+}
+
+// Send a fresh code and show the code screen.
+const showEmailVerification = (address) => {
+  registrationEmail.value = address
+  verificationMode.value = true
+  toast.info(t.value('auth.email_not_verified'))
+  attemptResendCode({ quiet: true })
+}
+
+// ----- signing in with just a passkey -----
+
+const attemptPasskeyLogin = async () => {
+  // Only one passkey request can be open at a time.
+  stopPasskeyAutofill()
+  passkeyBusy.value = true
+  try {
+    const { token, options } = await passkeyLoginOptions()
+    await finishLogin(await passkeyLogin(token, await getPasskeyAssertion(options)))
+  } catch (error) {
+    onPasskeyLoginError(error)
+    startPasskeyAutofill()
+  } finally {
+    passkeyBusy.value = false
+  }
+}
+
+// Offer the browser's saved passkeys in the email field's autofill. Picking
+// one signs straight in. The request waits in the background until then.
+const startPasskeyAutofill = async () => {
+  stopPasskeyAutofill()
+  if (!passkeyLoginEnabled || !loginFormShown.value) return
+
+  // Set before anything is awaited, so a second call cancels this one.
+  const controller = new AbortController()
+  autofillAbort = controller
+  if (!(await autofillSupported) || controller.signal.aborted) return
+
+  // The server forgets the options after five minutes, so get new ones first.
+  autofillTimer = setTimeout(startPasskeyAutofill, 4 * 60 * 1000)
+
+  let picked = false
+  try {
+    const { token, options } = await passkeyLoginOptions()
+    if (controller.signal.aborted) return
+    const credential = await getPasskeyAssertion(options, { mediation: 'conditional', signal: controller.signal })
+    // A passkey was picked. Stop renewing, but don't abort: that would hide
+    // an error from the sign-in below.
+    clearTimeout(autofillTimer)
+    autofillTimer = null
+    autofillAbort = null
+    autofillFailures = 0
+    picked = true
+    await finishLogin(await passkeyLogin(token, credential))
+  } catch (error) {
+    if (controller.signal.aborted) return
+    // Only say something if the user picked a passkey. Otherwise the page
+    // just loaded and nobody asked for anything.
+    if (picked) onPasskeyLoginError(error)
+    // Try again, unless it keeps failing on its own (too many requests, or
+    // a browser that turns the request down). The button still works then.
+    if (++autofillFailures < 3) {
+      startPasskeyAutofill()
+    } else {
+      stopPasskeyAutofill()
+    }
+  }
+}
+
+const stopPasskeyAutofill = () => {
+  clearTimeout(autofillTimer)
+  autofillTimer = null
+  autofillAbort?.abort()
+  autofillAbort = null
+}
+
+const onPasskeyLoginError = (error) => {
+  // Cancelled, or no passkey picked: nothing went wrong.
+  if (error.name === 'NotAllowedError' || error.name === 'AbortError') return
+  if (error.code === 'EMAIL_NOT_VERIFIED') {
+    showEmailVerification(error.data.email)
+    return
+  }
+  if (error.code === 'ACCOUNT_NOT_ACTIVE') {
+    toast.error(t.value('auth.passkey_login.not_active'))
+    return
+  }
+  toast.error(t.value('auth.passkey_login.failed'))
+}
+
+// Only offer passkeys in autofill while the sign-in form is on screen. This
+// component stays on the page, hidden, once someone is signed in and on pages
+// that don't show it (App.vue decides), and a browser handles one passkey
+// request at a time: a request left waiting here makes adding a passkey in
+// settings, or using one on the app's passkey page, fail.
+const loginFormShown = computed(
+  () =>
+    !store.isLoggedIn() &&
+    !store.authPending &&
+    (store.mode === 'upload' || store.mode === 'liveshare') &&
+    showEmailForm.value &&
+    !twoFactorChallenge.value &&
+    !twoFactorSetup.value &&
+    !verificationMode.value &&
+    !forgotPasswordMode.value &&
+    !registrationMode.value &&
+    !haveResetToken.value &&
+    !waitingForRedirect.value
+)
+
+watch(loginFormShown, async (shown) => {
+  if (!shown) {
+    stopPasskeyAutofill()
+    return
+  }
+  // Wait for the email field to be on the page.
+  await nextTick()
+  startPasskeyAutofill()
+})
+
+const finishLogin = async (data) => {
+  store.authSuccess(data)
+  toast.success(t.value('auth.login_successful'))
+
+  // Return the user to where they came from (e.g. a share link that required login)
+  const postLoginRedirect = sessionStorage.getItem('post_login_redirect')
+  if (postLoginRedirect) {
+    sessionStorage.removeItem('post_login_redirect')
+    window.location.href = postLoginRedirect
+    return
+  }
+
+  // If there's a pending invite, accept it after successful login
+  if (hasInviteIdPending.value && pendingInviteId.value) {
+    try {
+      await acceptReverseShareInviteById(pendingInviteId.value)
+      toast.success(t.value('auth.invite_accepted'))
+    } catch (inviteError) {
+      toast.error(t.value('auth.failed_to_accept_invite'))
+    } finally {
+      hasInviteIdPending.value = false
+      pendingInviteId.value = null
+    }
+  }
+}
+
+const onTwoFactorSuccess = async (data) => {
+  twoFactorChallenge.value = null
+  twoFactorSetup.value = null
+  password.value = ''
+  if (twoFactorAfterReset.value) {
+    // Leave the reset link's page, the same as a reset without 2FA does.
+    store.authSuccess(data)
+    window.location.href = '/'
+    return
+  }
+  await finishLogin(data)
+}
+
+const onTwoFactorCancel = () => {
+  twoFactorChallenge.value = null
+  twoFactorSetup.value = null
+  twoFactorAfterReset.value = false
+  haveResetToken.value = false
+  password.value = ''
+  password_confirmation.value = ''
 }
 
 const attemptRefresh = async () => {
@@ -166,7 +385,13 @@ const attemptRefresh = async () => {
       }
     }
   } catch (error) {
-    //noop
+    // The session started before the admin required two-factor. Say why
+    // they have to sign in again.
+    if (error.code === 'TWO_FACTOR_SETUP_REQUIRED') {
+      toast.info(t.value('auth.two_factor_setup.signed_out'))
+    }
+  } finally {
+    store.finishAuthCheck()
   }
 }
 
@@ -175,7 +400,7 @@ const attemptLogout = async () => {
 }
 
 const moveToPassword = () => {
-  passwordInput.value.focus()
+  passwordInput.value?.focus()
 }
 
 const attemptForgotPassword = async () => {
@@ -197,6 +422,10 @@ const attemptResetPassword = async () => {
     toast.error(t.value('auth.please_enter_password_and_confirm_password'))
     return
   }
+  if (password.value.length < 8) {
+    toast.error(t.value('settings.users.password_min_length', { length: 8 }))
+    return
+  }
   if (password.value !== password_confirmation.value) {
     toast.error(t.value('auth.passwords_do_not_match'))
     return
@@ -210,6 +439,20 @@ const attemptResetPassword = async () => {
       window.location.href = '/'
     }, 3000)
   } catch (error) {
+    if (error.code === 'TWO_FACTOR_REQUIRED') {
+      // The password is changed. Signing in still needs the second factor.
+      toast.success(t.value('auth.password_reset_successfully'))
+      twoFactorAfterReset.value = true
+      twoFactorChallenge.value = error.data
+      return
+    }
+    if (error.code === 'TWO_FACTOR_SETUP_REQUIRED') {
+      // The password is changed. Signing in needs a second factor set up.
+      toast.success(t.value('auth.password_reset_successfully'))
+      twoFactorAfterReset.value = true
+      twoFactorSetup.value = error.data
+      return
+    }
     toast.error(t.value('auth.failed_to_reset_password'))
   }
 }
@@ -269,11 +512,13 @@ const attemptVerifyEmail = async () => {
   }
 }
 
-const attemptResendCode = async () => {
+const attemptResendCode = async ({ quiet = false } = {}) => {
   isResending.value = true
   try {
     await resendVerificationCode(registrationEmail.value)
-    toast.success(t.value('auth.verification_code_resent'))
+    if (!quiet) {
+      toast.success(t.value('auth.verification_code_resent'))
+    }
   } catch (error) {
     toast.error(error.message || t.value('auth.failed_to_resend_code'))
   } finally {
@@ -294,14 +539,32 @@ const switchToLogin = () => {
 </script>
 
 <template>
+  <!-- Second factor, after a correct password -->
+  <TwoFactorChallenge
+    v-if="twoFactorChallenge"
+    :challenge="twoFactorChallenge"
+    @success="onTwoFactorSuccess"
+    @cancel="onTwoFactorCancel"
+  />
+
+  <!-- First-time setup, when the admin requires two-factor -->
+  <TwoFactorSetup
+    v-else-if="twoFactorSetup"
+    :setup="twoFactorSetup"
+    @success="onTwoFactorSuccess"
+    @cancel="onTwoFactorCancel"
+  />
+
   <!-- Verification Code Screen -->
-  <div class="auth-container" v-if="verificationMode">
+  <div class="auth-container" v-else-if="verificationMode">
     <div class="auth-container-inner">
       <h1>{{ $t('auth.verify_email') }}</h1>
       <p>{{ $t('auth.verification_code_sent', { email: registrationEmail }) }}</p>
       <div class="input-container">
-        <label for="verification_code">{{ $t('auth.verification_code') }}</label>
+        <label for="login-verification-code">{{ $t('auth.verification_code') }}</label>
         <input
+          id="login-verification-code"
+          inputmode="numeric" autocomplete="one-time-code"
           type="text"
           v-model="verificationCode"
           :placeholder="$t('auth.enter_6_digit_code')"
@@ -342,53 +605,117 @@ const switchToLogin = () => {
         <h1>{{ $t('auth.welcome') }}</h1>
         <p v-if="hasInviteIdPending">{{ $t('auth.login_to_accept_invite') }}</p>
         <p v-else>{{ loginMessage }}</p>
-        <div class="input-container">
-          <label for="email">{{ $t('auth.email') }}</label>
-          <input type="text" v-model="email" :placeholder="$t('auth.email')" @keyup.enter="moveToPassword" />
-        </div>
-        <div class="input-container">
-          <label for="password">{{ $t('auth.password') }}</label>
-          <input
-            type="password"
-            v-model="password"
-            :placeholder="$t('auth.password')"
-            @keyup.enter="attemptLogin"
-            ref="passwordInput"
-          />
-        </div>
-        <div class="row mt-3 align-items-center w-100">
-          <div class="col-6 ps-0">
-            <button class="block" @click="attemptLogin">
-              <KeyRound />
-              {{ $t('auth.login') }}
-            </button>
-          </div>
-          <div class="col-6 pe-0">
-            <a href="" @click.prevent="forgotPasswordMode = true">{{ $t('auth.forgot_password') }}</a>
-          </div>
-        </div>
 
-        <!-- Create Account Link -->
-        <template v-if="selfRegistrationEnabled">
-          <div class="row w-100 mt-4 mb-0 align-items-center">
-            <div class="col">
-              <hr />
-            </div>
-            <div class="col text-center pt-0 pb-0">
-              <p class="m-0" style="font-size: 0.7rem; line-height: 0.8rem">{{ $t('auth.no_account') }}</p>
-            </div>
-            <div class="col">
-              <hr />
-            </div>
-          </div>
-          <div class="row mt-3 w-100">
+        <!-- Provider and passkey buttons first, when the admin chose that -->
+        <template v-if="!showEmailForm">
+          <div class="row mt-3 w-100" v-for="provider in authProviders" :key="provider.id">
             <div class="col ps-0 pe-0">
-              <button class="block secondary" @click="switchToRegistration">
-                <UserPlus />
-                {{ $t('auth.create_account') }}
+              <button class="block secondary provider-button" @click="attemptAuthProviderLogin(provider.id)">
+                <Fingerprint v-if="!provider.icon" />
+                <svg v-else v-html="sanitizeSvg(provider.icon)" class="custom"></svg>
+                {{ $t('auth.sign_in_with_provider', { name: provider.name }) }}
               </button>
             </div>
           </div>
+          <div class="row mt-3 w-100" v-if="passkeyLoginEnabled">
+            <div class="col ps-0 pe-0">
+              <button class="block secondary" @click="attemptPasskeyLogin" :disabled="passkeyBusy">
+                <Fingerprint />
+                {{ $t('auth.passkey_login.button') }}
+              </button>
+            </div>
+          </div>
+          <template v-if="loginPageMode === 'providers_first'">
+            <div class="row w-100 mt-4 mb-0 align-items-center">
+              <div class="col">
+                <hr />
+              </div>
+              <div class="col-auto text-center pt-0 pb-0">
+                <p class="m-0" style="font-size: 0.7rem; line-height: 0.8rem">{{ $t('auth.or') }}</p>
+              </div>
+              <div class="col">
+                <hr />
+              </div>
+            </div>
+            <div class="row mt-3 w-100">
+              <div class="col ps-0 pe-0">
+                <button class="block secondary" @click="requestEmailForm">
+                  <Mail />
+                  {{ $t('auth.use_email') }}
+                </button>
+              </div>
+            </div>
+          </template>
+        </template>
+
+        <template v-else>
+          <div class="input-container">
+            <label for="login-email">{{ $t('auth.email') }}</label>
+            <input
+              id="login-email"
+              inputmode="email"
+              type="text"
+              v-model="email"
+              ref="emailInput"
+              :placeholder="$t('auth.email')"
+              :autocomplete="passkeyLoginEnabled ? 'username webauthn' : 'username'"
+              @keyup.enter="moveToPassword"
+            />
+          </div>
+          <div class="input-container">
+            <label for="login-password">{{ $t('auth.password') }}</label>
+            <input
+              id="login-password"
+              autocomplete="current-password"
+              type="password"
+              v-model="password"
+              :placeholder="$t('auth.password')"
+              @keyup.enter="attemptLogin"
+              ref="passwordInput"
+            />
+          </div>
+          <div class="row mt-3 align-items-center w-100">
+            <div class="col-6 ps-0">
+              <button class="block" @click="attemptLogin">
+                <KeyRound />
+                {{ $t('auth.login') }}
+              </button>
+            </div>
+            <div class="col-6 pe-0">
+              <a href="" @click.prevent="forgotPasswordMode = true">{{ $t('auth.forgot_password') }}</a>
+            </div>
+          </div>
+          <div class="row mt-3 w-100" v-if="passkeyLoginEnabled">
+            <div class="col ps-0 pe-0">
+              <button class="block secondary" @click="attemptPasskeyLogin" :disabled="passkeyBusy">
+                <Fingerprint />
+                {{ $t('auth.passkey_login.button') }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Create Account Link -->
+          <template v-if="selfRegistrationEnabled">
+            <div class="row w-100 mt-4 mb-0 align-items-center">
+              <div class="col">
+                <hr />
+              </div>
+              <div class="col text-center pt-0 pb-0">
+                <p class="m-0" style="font-size: 0.7rem; line-height: 0.8rem">{{ $t('auth.no_account') }}</p>
+              </div>
+              <div class="col">
+                <hr />
+              </div>
+            </div>
+            <div class="row mt-3 w-100">
+              <div class="col ps-0 pe-0">
+                <button class="block secondary" @click="switchToRegistration">
+                  <UserPlus />
+                  {{ $t('auth.create_account') }}
+                </button>
+              </div>
+            </div>
+          </template>
         </template>
       </template>
 
@@ -397,8 +724,8 @@ const switchToLogin = () => {
         <h1>{{ $t('auth.forgot_password') }}</h1>
         <p>{{ $t('auth.please_enter_email_to_reset_password') }}</p>
         <div class="input-container">
-          <label for="email">{{ $t('auth.email') }}</label>
-          <input type="text" v-model="email" :placeholder="$t('auth.email')" @keyup.enter="attemptForgotPassword" />
+          <label for="forgot-email">{{ $t('auth.email') }}</label>
+          <input id="forgot-email" autocomplete="email" type="email" v-model="email" :placeholder="$t('auth.email')" @keyup.enter="attemptForgotPassword" />
         </div>
         <div class="row mt-3 align-items-center w-100">
           <div class="col-6 ps-0">
@@ -418,20 +745,22 @@ const switchToLogin = () => {
         <h1>{{ $t('auth.create_account') }}</h1>
         <p>{{ $t('auth.create_account_description') }}</p>
         <div class="input-container">
-          <label for="name">{{ $t('auth.name') }}</label>
-          <input type="text" v-model="name" :placeholder="$t('auth.name')" />
+          <label for="register-name">{{ $t('auth.name') }}</label>
+          <input id="register-name" autocomplete="name" type="text" v-model="name" :placeholder="$t('auth.name')" />
         </div>
         <div class="input-container">
-          <label for="email">{{ $t('auth.email') }}</label>
-          <input type="email" v-model="email" :placeholder="$t('auth.email')" />
+          <label for="register-email">{{ $t('auth.email') }}</label>
+          <input id="register-email" autocomplete="email" type="email" v-model="email" :placeholder="$t('auth.email')" />
         </div>
         <div class="input-container">
-          <label for="password">{{ $t('auth.password') }}</label>
-          <input type="password" v-model="password" :placeholder="$t('auth.password')" />
+          <label for="register-password">{{ $t('auth.password') }}</label>
+          <input id="register-password" autocomplete="new-password" type="password" v-model="password" :placeholder="$t('auth.password')" />
         </div>
         <div class="input-container">
-          <label for="password_confirmation">{{ $t('auth.confirm_password') }}</label>
+          <label for="register-password-confirmation">{{ $t('auth.confirm_password') }}</label>
           <input
+            id="register-password-confirmation"
+            autocomplete="new-password"
             type="password"
             v-model="password_confirmation"
             :placeholder="$t('auth.confirm_password')"
@@ -452,7 +781,9 @@ const switchToLogin = () => {
       </template>
 
       <!-- Auth Providers -->
-      <template v-if="authProviders.length > 0 && !waitingForRedirect && !forgotPasswordMode && !registrationMode">
+      <template
+        v-if="authProviders.length > 0 && showEmailForm && !waitingForRedirect && !forgotPasswordMode && !registrationMode"
+      >
         <div class="row w-100 mt-5 mb-0 align-items-center">
           <div class="col">
             <hr />
@@ -470,7 +801,7 @@ const switchToLogin = () => {
           <div class="col-6 pe-1 ps-1 mb-2" v-for="provider in authProviders" :key="provider.id">
             <button class="block secondary provider-button" @click="attemptAuthProviderLogin(provider.id)">
               <Fingerprint v-if="!provider.icon" />
-              <svg v-else v-html="provider.icon" class="custom"></svg>
+              <svg v-else v-html="sanitizeSvg(provider.icon)" class="custom"></svg>
               {{ provider.name }}
             </button>
           </div>
@@ -491,24 +822,29 @@ const switchToLogin = () => {
       <h1>{{ t('auth.forgot_password_create_password') }}</h1>
       <p>{{ t('auth.forgot_password_create_password_description') }}</p>
       <div class="input-container">
-        <label for="email">{{ t('auth.email') }}</label>
-        <input type="text" v-model="email" :placeholder="t('auth.email')" @keyup.enter="moveToPassword" />
+        <label for="reset-email">{{ t('auth.email') }}</label>
+        <input id="reset-email" autocomplete="email" type="email" v-model="email" :placeholder="t('auth.email')" @keyup.enter="moveToPassword" />
       </div>
       <div class="input-container">
-        <label for="password">{{ t('auth.password') }}</label>
+        <label for="reset-password">{{ t('auth.password') }}</label>
         <input
+          id="reset-password"
+          autocomplete="new-password" ref="passwordInput"
           type="password"
           v-model="password"
           :placeholder="t('auth.password')"
           @keyup.enter="attemptResetPassword"
         />
-        <label for="password_confirmation">{{ t('auth.confirm_password') }}</label>
+        <label for="reset-password-confirmation">{{ t('auth.confirm_password') }}</label>
         <input
+          id="reset-password-confirmation"
+          autocomplete="new-password"
           type="password"
           v-model="password_confirmation"
           :placeholder="t('auth.confirm_password')"
           @keyup.enter="attemptResetPassword"
         />
+        <p class="password-hint">{{ t('settings.users.password_min_length', { length: 8 }) }}</p>
       </div>
       <div class="row mt-3 align-items-center">
         <div class="col">
@@ -559,5 +895,12 @@ const switchToLogin = () => {
 a.disabled {
   opacity: 0.5;
   pointer-events: none;
+}
+
+.password-hint {
+  font-size: 0.75rem;
+  opacity: 0.6;
+  margin-top: 0.4rem;
+  margin-bottom: 0;
 }
 </style>

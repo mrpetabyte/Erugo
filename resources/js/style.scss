@@ -7,6 +7,8 @@
 @use "./styles/uploader";
 @use "./styles/downloader";
 @use "./styles/footer";
+@use "./styles/settings";
+@use "./styles/layout";
 
 @import url("https://fonts.googleapis.com/css2?family=Outfit:wght@100..900&display=swap");
 
@@ -201,6 +203,14 @@ body {
   @media (min-width: 900px) {
     margin-bottom: -60px;
   }
+
+  &--liveshare {
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    justify-content: flex-start;
+    margin-bottom: 0;
+  }
 }
 
 .logo-container {
@@ -210,8 +220,14 @@ body {
   width: 100%;
 
   @media (max-width: 900px) {
+    padding: 10px 20px 0;
+  }
+
+  // Centre the logo only once the uploader fills the screen. Between 500px
+  // and 900px the uploader is a 500px box on the left, so the logo stays
+  // above it.
+  @media (max-width: 500px) {
     justify-content: center;
-    padding-top: 10px;
   }
 
   #logo {
@@ -245,15 +261,15 @@ body {
       position: fixed;
       top: 20px;
       right: 0px;
-      background: var(--accent-color-light);
+      background: var(--panel-background-color);
       backdrop-filter: blur(10px);
       padding: 10px;
       border-radius: 5px 0 0 5px;
-      color: var(--secondary-color);
+      color: var(--panel-text-color);
       font-size: 0.6rem;
       z-index: 199;
       a {
-        color: var(--secondary-color);
+        color: var(--panel-text-color);
         text-decoration: none;
       }
     }
@@ -408,14 +424,34 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   background: var(--panel-background-color);
+  color: var(--panel-text-color);
   backdrop-filter: blur(10px);
   z-index: 101;
   padding: 20px;
-  border-radius: 10px;
+  border-radius: var(--panel-border-radius);
   width: min(400px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+
+  .input-container {
+    label { color: inherit; font-weight: 500; font-size: 14px; }
+    input {
+      border-radius: 9px;
+      padding-inline: 13px;
+      &:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--link-color) 12%, transparent); }
+    }
+  }
+
+  @media (max-width: 440px) {
+    padding: 16px;
+    button.block { padding-inline: 9px; min-height: var(--button-height); height: auto; line-height: 1.3; }
+  }
   .auth-container-inner {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -438,207 +474,6 @@ body {
   gap: 10px;
 }
 
-.setting-group {
-  border-radius: 8px;
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 10px;
-  height: 100%;
-  background: var(--panel-section-background-color);
-  border-radius: 5px 0 0 5px;
-
-  .setting-group-header {
-    padding: 20px 10px;
-    border-radius: 8px 8px 0 0;
-    color: var(--panel-section-text-color);
-    font-size: 1.2rem;
-    font-weight: bold;
-    margin-top: -20px;
-    margin-left: -20px;
-    margin-right: -20px;
-    padding-left: 20px;
-    padding-right: 20px;
-    width: calc(100% + 40px);
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 10px;
-    margin-bottom: 15px;
-    border-radius: 5px 0 0 0;
-    h3 {
-      font-size: 1.2rem;
-      font-weight: bold;
-      margin: 0;
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-      justify-content: flex-start;
-      gap: 10px;
-      svg {
-        width: 20px;
-        height: 20px;
-      }
-    }
-    p {
-      font-size: 0.8rem;
-      margin: 0;
-    }
-  }
-  .settings-group-info {
-    font-size: 0.8rem;
-    margin-top: 4px;
-  }
-
-  .setting-group-body {
-    width: 100%;
-
-    .setting-group-body-item {
-      width: 100%;
-      label {
-        // display: block;
-        margin-bottom: 5px;
-      }
-    }
-
-    input,
-    select,
-    .background-image,
-    .file-input {
-      width: 100%;
-    }
-
-    h6,
-    label {
-      font-weight: bold;
-      font-size: 1rem;
-      margin: 0;
-      margin-bottom: 10px;
-      color: var(--label-text-color);
-      small {
-        font-weight: normal;
-        font-size: 0.7rem;
-        color: color-mix(in srgb, var(--panel-section-text-color) 60%, transparent 40%);
-      }
-    }
-  }
-}
-
-.setting-group-body-item {
-  .background-images {
-    .background-image {
-      display: flex;
-      flex-direction: row;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 5px;
-      padding-right: 10px;
-      border-radius: 5px;
-      border: 1px solid var(--input-border-color);
-      background: var(--input-background-color);
-      margin-bottom: 5px;
-      img {
-        width: 50px;
-        height: 50px;
-        object-fit: cover;
-        border-radius: 10px 50%;
-      }
-      .name {
-        font-size: 0.8rem;
-        color: var(--input-text-color);
-      }
-      button {
-        width: 40px;
-        height: 40px;
-        padding: 0px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        svg {
-          width: 20px;
-          height: 20px;
-          margin-right: 0px;
-          margin-top: 0px;
-        }
-      }
-    }
-  }
-
-  .favicon-preview {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border-radius: 5px;
-    border: 1px solid var(--input-border-color);
-    background: var(--input-background-color);
-    margin-bottom: 10px;
-
-    .favicon-img {
-      width: 32px;
-      height: 32px;
-      object-fit: contain;
-    }
-
-    .favicon-filename {
-      flex: 1;
-      font-size: 0.85rem;
-      color: var(--input-text-color);
-    }
-
-    .delete-favicon {
-      width: 32px;
-      height: 32px;
-      padding: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: transparent;
-      border: none;
-      cursor: pointer;
-      color: var(--input-text-color);
-      opacity: 0.7;
-      transition: opacity 0.2s;
-
-      &:hover {
-        opacity: 1;
-      }
-
-      svg {
-        width: 18px;
-        height: 18px;
-      }
-    }
-  }
-}
-
-.section-help {
-  height: 100%;
-  margin-top: 0px;
-  background: var(--panel-section-background-color-alt);
-  color: var(--panel-section-text-color);
-  padding: 20px;
-  border-radius: 0 5px 5px 0;
-  h5 {
-    font-size: 1.2rem;
-    font-weight: bold;
-    margin: 0;
-    margin-bottom: 10px;
-  }
-  h6 {
-    font-size: 1rem;
-
-    margin-bottom: 10px;
-    margin-top: 10px;
-    font-weight: bold;
-  }
-}
-
 .hu-color-picker {
   box-shadow: none !important;
   width: 220px !important;
@@ -654,6 +489,9 @@ body {
   align-items: center;
   justify-content: center;
   height: 100vh;
+  // Only rendered by shares/pending.blade.php and shares/failed.blade.php, which
+  // define these branding variables inline. They are deliberately not theme
+  // variables, so do not reuse them anywhere the SPA renders.
   .share-status-inner {
     background: var(--secondary-color);
     color: var(--accent-color-light);
@@ -691,18 +529,12 @@ body {
   overflow: hidden;
   white-space: nowrap;
   position: relative;
+  // Fades the scrolling text at both edges. A mask is used rather than a
+  // gradient overlay because every themed surface colour is itself a gradient,
+  // so there is no solid colour an overlay could blend into.
   &.has-slide {
-    &:before {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background: linear-gradient(90deg, var(--accent-color-light) 0%, rgba(255, 255, 255, 0) 10%, rgba(255, 255, 255, 0) 90%, var(--accent-color-light) 100%);
-      pointer-events: none;
-      z-index: 150;
-    }
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, black 10%, black 90%, transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0%, black 10%, black 90%, transparent 100%);
   }
   .content {
     display: inline-block;

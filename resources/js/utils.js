@@ -1,6 +1,5 @@
-
-import {domData} from './domData.js'
-import { useTolgee } from '@tolgee/vue'
+import { computed } from 'vue'
+import { formatLocale } from './lib/languages.js'
 
 const simpleUUID = () => {
   //this isn't cryptographically secure, but it's good enough for our purposes
@@ -12,12 +11,60 @@ const simpleUUID = () => {
   });
 }
 
+// Turns seconds into "45s", "2m 05s" or "1h 05m". The second unit is padded to
+// two digits so the text doesn't change width every tick. Pass { h, m, s } to
+// use translated unit labels.
+const niceTime = (seconds, units = {}) => {
+  const { h = 'h', m = 'm', s = 's' } = units
+  // Round once up front, otherwise 59.6s shows as "60s" and 119.6s as "1m 60s"
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 0
+  const pad = n => String(n).padStart(2, '0')
+  if (total < 60) return `${total}${s}`
+  if (total < 3600) return `${Math.floor(total / 60)}${m} ${pad(total % 60)}${s}`
+  const minutes = Math.round(total / 60)
+  return `${Math.floor(minutes / 60)}${h} ${pad(minutes % 60)}${m}`
+}
+
+// Look-alike characters (0/O, 1/l/I) are left out so the password can be read
+// out or typed in by the person receiving the share.
+const PASSWORD_CHARS = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+const generatePassword = (length = 12) => {
+  // Rejection sampling: drop bytes that would make some characters more
+  // likely than others when wrapped with %.
+  const limit = 256 - (256 % PASSWORD_CHARS.length)
+  let password = ''
+  while (password.length < length) {
+    const bytes = window.crypto.getRandomValues(new Uint8Array(length * 2))
+    for (const byte of bytes) {
+      if (byte >= limit) continue
+      password += PASSWORD_CHARS[byte % PASSWORD_CHARS.length]
+      if (password.length === length) break
+    }
+  }
+  return password
+}
+
+const sizeFormats = computed(() =>
+  ['byte', 'kilobyte', 'megabyte', 'gigabyte'].map((unit, index) =>
+    new Intl.NumberFormat(formatLocale.value, {
+      style: 'unit',
+      unit,
+      unitDisplay: index ? 'short' : 'long',
+      minimumFractionDigits: index ? 2 : 0,
+      maximumFractionDigits: index ? 2 : 0
+    })
+  )
+)
+
 const niceFileSize = size => {
-  //return in most readable format
-  if (size === 0) return '0.00 MB'
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(2)} KB`
-  if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(2)} MB`
-  return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`
+  let value = Number(size) || 0
+  let index = 0
+  while (value >= 1024 && index < sizeFormats.value.length - 1) {
+    value /= 1024
+    index++
+  }
+  return sizeFormats.value[index].format(value)
 }
 
 const niceFileType = type => {
@@ -30,22 +77,9 @@ const niceFileType = type => {
   return mimeType.toLowerCase()
 }
 
-const niceTime = seconds => {
-    const totalSeconds = Math.max(0, Math.round(Number(seconds) || 0))
-
-    if (totalSeconds < 60) return `${totalSeconds}s`
-    if (totalSeconds < 3600) {
-        return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`
-    }
-
-    const hours = Math.floor(totalSeconds / 3600)
-    const minutes = Math.floor((totalSeconds % 3600) / 60)
-    return `${hours}h ${minutes}m`
-}
-
 const niceExpirationDate = date => {
   //take date and return human readable
-  return new Date(date).toLocaleDateString()
+  return new Date(date).toLocaleDateString(formatLocale.value)
 }
 
 const timeUntilExpiration = date => {
@@ -64,7 +98,7 @@ const timeUntilExpiration = date => {
 }
 
 const getApiUrl = () => {
-  return window.location.origin
+  return window.location.origin 
 }
 
 const getTusdUrl = () => {
@@ -87,7 +121,7 @@ const niceString = str => {
 }
 
 const niceDate = date => {
-  return new Date(date).toLocaleDateString()
+  return new Date(date).toLocaleDateString(formatLocale.value)
 }
 
 const niceNumber = number => {
@@ -128,4 +162,4 @@ const convertToRealType = value => {
   return value
 }
 
-export { niceFileSize, niceFileType, niceExpirationDate, niceTime, timeUntilExpiration, getApiUrl, getTusdUrl, simpleUUID, niceFileName, niceDate, niceString, niceNumber, mapSettings }
+export { generatePassword, niceTime, niceFileSize, niceFileType, niceExpirationDate, timeUntilExpiration, getApiUrl, getTusdUrl, simpleUUID, niceFileName, niceDate, niceString, niceNumber, mapSettings }

@@ -56,7 +56,7 @@ class LongIdGenerator
 
     private function generateHaikuId(): string
     {
-        return Haikunator::haikunate() . '-' . Haikunator::haikunate();
+        return Haikunator::shareId();
     }
 
     private function generatePatternId(): string
