@@ -52,6 +52,7 @@
         # Security headers
         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
         X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
         Referrer-Policy "strict-origin-when-cross-origin"
         X-XSS-Protection "1; mode=block"
 
@@ -112,10 +113,15 @@
 
     # Proxy tusd uploads - must be handled before Laravel catches it
     handle /files/* {
-        reverse_proxy localhost:8080 {
-            header_up X-Forwarded-Proto {header.X-Forwarded-Proto}
-            header_up X-Forwarded-Host {header.X-Forwarded-Host}
-        }
+        reverse_proxy localhost:8080
+    }
+
+    # Never execute PHP files inside symlinked upload/asset directories
+    @uploaded_php {
+        path_regexp (?i)^/(storage|backgrounds|images)/.*\.php(/|$)
+    }
+    handle @uploaded_php {
+        respond 404
     }
 
     # Handle everything else with Laravel

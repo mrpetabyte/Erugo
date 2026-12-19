@@ -586,13 +586,8 @@ class LivesharesController extends Controller
             ], 422);
         }
 
-        // Check limits
-        $limitError = $this->checkLimits($liveshare, $user, $request->uploadIds);
-        if ($limitError) {
-            return $limitError;
-        }
-
-        // Find completed upload sessions
+        // Find completed upload sessions before checking limits so limits
+        // are always evaluated against the real completed UploadSession rows.
         $expectedCount = count($request->uploadIds);
         $maxRetries = 5;
         $sessions = null;
@@ -618,6 +613,12 @@ class LivesharesController extends Controller
                 'status' => 'error',
                 'message' => 'Some uploads were not found or not completed'
             ], 400);
+        }
+
+        // Check limits now that all upload sessions are complete
+        $limitError = $this->checkLimits($liveshare, $user, $request->uploadIds);
+        if ($limitError) {
+            return $limitError;
         }
 
         // Collect file IDs from sessions
@@ -843,7 +844,9 @@ class LivesharesController extends Controller
             ], 404);
         }
 
-        return response()->download($realFile, $file->original_name, [
+        $downloadName = app(\App\Services\ShareDownloads::class)->downloadName($file->original_name ?? $file->name);
+
+        return response()->download($realFile, $downloadName, [
             'Content-Type' => $file->type,
         ]);
     }
@@ -1038,7 +1041,9 @@ class LivesharesController extends Controller
                 ], 404);
             }
 
-            return response()->download($realFile, $file->original_name, [
+            $downloadName = app(\App\Services\ShareDownloads::class)->downloadName($file->original_name ?? $file->name);
+
+            return response()->download($realFile, $downloadName, [
                 'Content-Type' => $file->type,
             ]);
         }
@@ -1907,11 +1912,18 @@ class LivesharesController extends Controller
             ], 410);
         }
 
-        // For email invites, verify the email matches
+        // For email invites, verify the email matches and has been confirmed
         if ($invite->type === 'email' && !$invite->isValidForEmail($user->email)) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'This invite was sent to a different email address'
+            ], 403);
+        }
+
+        if ($invite->type === 'email' && $user->email_unconfirmed) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Please confirm your email address first: use "Forgot password" to send a reset link to it.'
             ], 403);
         }
 

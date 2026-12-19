@@ -180,7 +180,11 @@ class SettingsController extends Controller
             // Sync when CORS_ORIGIN was not set, or when it was already tracking
             // application_url (i.e. they were the same value before this save).
             if ($corsEnv === '' || $corsEnv === $oldUrl) {
-                file_put_contents(storage_path('cors.origin'), $newUrl);
+                $sanitizedOrigin = trim($newUrl);
+                if ($sanitizedOrigin !== '' && !preg_match('#^https?://[^\s\x00-\x1f\x7f]+$#i', $sanitizedOrigin)) {
+                    $sanitizedOrigin = '';
+                }
+                file_put_contents(storage_path('cors.origin'), $sanitizedOrigin);
             }
         }
 

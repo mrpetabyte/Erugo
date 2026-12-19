@@ -138,6 +138,10 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(5)->by('ip:'.$request->ip());
         });
 
+        RateLimiter::for('reverse-share-accept', function (Request $request) {
+            return Limit::perMinute(10)->by('ip:'.$request->ip());
+        });
+
         // Public share lookups, so share links can't be found by trying
         // names. Generous enough for someone opening a lot of real links.
         RateLimiter::for('share-lookup', function (Request $request) {

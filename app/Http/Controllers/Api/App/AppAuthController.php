@@ -642,7 +642,16 @@ class AppAuthController extends Controller
             ], 400);
         }
 
-        if ($user->email_verification_code !== $request->code) {
+        if (!AccountActivation::awaitingVerification($user)) {
+            return response()->json([
+                'status' => 'error',
+                'code' => 'AUTH_VERIFICATION_FAILED',
+                'message' => 'Invalid email or verification code'
+            ], 400);
+        }
+
+        $storedCode = (string) $user->email_verification_code;
+        if ($storedCode === '' || !hash_equals($storedCode, (string) $request->code)) {
             return response()->json([
                 'status' => 'error',
                 'code' => 'AUTH_VERIFICATION_FAILED',
@@ -696,7 +705,7 @@ class AppAuthController extends Controller
         $user = User::where('email', $request->email)->first();
 
         // Always return success to prevent email enumeration
-        if (!$user || $user->active) {
+        if (!$user || !AccountActivation::awaitingVerification($user)) {
             return response()->json([
                 'status' => 'success',
                 'message' => 'If an unverified account exists with this email, a new verification code has been sent.'
@@ -1077,6 +1086,28 @@ class AppAuthController extends Controller
                         'code' => 'AUTH_USER_NOT_FOUND',
                         'message' => 'User not found'
                     ], 404);
+                }
+
+                if (!$user->active) {
+                    $authState->delete();
+                    return response()->json([
+                        'status' => 'error',
+                        'code' => 'AUTH_ACCOUNT_INACTIVE',
+                        'message' => 'Account is not active'
+                    ], 403);
+                }
+
+                $alreadyLinked = UserAuthProvider::where('auth_provider_id', $provider->id)
+                    ->where('provider_user_id', $authProviderUser->sub)
+                    ->where('user_id', '!=', $user->id)
+                    ->exists();
+                if ($alreadyLinked) {
+                    $authState->delete();
+                    return response()->json([
+                        'status' => 'error',
+                        'code' => 'AUTH_PROVIDER_ALREADY_LINKED',
+                        'message' => 'This external account is already linked to another user'
+                    ], 409);
                 }
 
                 // Link the provider to the user

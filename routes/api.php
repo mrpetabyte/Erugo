@@ -273,7 +273,7 @@ Route::group([], function ($router) {
 
     //accept a reverse share invite [public] (for guests with token)
     Route::group(['prefix' => 'reverse-shares'], function ($router) {
-        Route::post('/accept', [AuthController::class, 'acceptReverseShareInvite'])->name('reverse-shares.acceptInvite');
+        Route::post('/accept', [AuthController::class, 'acceptReverseShareInvite'])->name('reverse-shares.acceptInvite')->middleware('throttle:reverse-share-accept');
     });
 
     //read auth providers [public]

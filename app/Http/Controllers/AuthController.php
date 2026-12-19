@@ -376,7 +376,7 @@ class AuthController extends Controller
 
         $invite = ReverseShareInvite::where('invite_code', $request->invite_code)->first();
 
-        if (!$invite) {
+        if (!$invite || $invite->recipient_email !== null) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'Invite not found'
@@ -390,9 +390,16 @@ class AuthController extends Controller
             ], 404);
         }
 
+        if ($invite->isCompleted()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Invite already used'
+            ], 404);
+        }
+
         $user = User::find($invite->guest_user_id);
 
-        if (!$user) {
+        if (!$user || !$user->is_guest || !$user->active) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'User for invite not found'

@@ -109,10 +109,15 @@
             respond 204
         }
         
-        reverse_proxy localhost:8080 {
-            header_up X-Forwarded-Proto {header.X-Forwarded-Proto}
-            header_up X-Forwarded-Host {header.X-Forwarded-Host}
-        }
+        reverse_proxy localhost:8080
+    }
+
+    # Never execute PHP files inside symlinked upload/asset directories
+    @uploaded_php {
+        path_regexp (?i)^/(storage|backgrounds|images)/.*\.php(/|$)
+    }
+    handle @uploaded_php {
+        respond 404
     }
 
     # Handle everything else with Laravel

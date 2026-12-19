@@ -97,7 +97,7 @@ fi
 # if the app.key file exists in storage, load its contents into the environment as APP_KEY, otherwise check .env
 if [ -f /var/www/html/storage/app.key ]; then
     echo "App key already exists in storage, loading..."
-    export APP_KEY=$(cat /var/www/html/storage/app.key)
+    export APP_KEY="$(cat /var/www/html/storage/app.key)"
 elif [ -f /var/www/html/.env ]; then
     # Try to get APP_KEY from .env
     APP_KEY_FROM_ENV=$(grep "^APP_KEY=" /var/www/html/.env | cut -d'=' -f2-)
@@ -108,21 +108,25 @@ elif [ -f /var/www/html/.env ]; then
         # Generate a new key
         echo "Generating app key..."
         su-exec erugo php artisan key:generate --force --show >/var/www/html/storage/app.key
+        chown root:erugo /var/www/html/storage/app.key
+        chmod 640 /var/www/html/storage/app.key
         echo "App key generated, loading..."
-        export APP_KEY=$(cat /var/www/html/storage/app.key)
+        export APP_KEY="$(cat /var/www/html/storage/app.key)"
     fi
 else
     # Generate a new key
     echo "Generating app key..."
     su-exec erugo php artisan key:generate --force --show >/var/www/html/storage/app.key
+    chown root:erugo /var/www/html/storage/app.key
+    chmod 640 /var/www/html/storage/app.key
     echo "App key generated, loading..."
-    export APP_KEY=$(cat /var/www/html/storage/app.key)
+    export APP_KEY="$(cat /var/www/html/storage/app.key)"
 fi
 
 # if the jwt.secret file exists, load its contents into the environment as JWT_SECRET, otherwise generate a new one
 if [ -f /var/www/html/storage/jwt.secret ]; then
     echo "JWT secret already exists, loading..."
-    export JWT_SECRET=$(cat /var/www/html/storage/jwt.secret)
+    export JWT_SECRET="$(cat /var/www/html/storage/jwt.secret)"
 elif [ -f /var/www/html/.env ]; then
     # Try to get JWT_SECRET from .env
     JWT_SECRET_FROM_ENV=$(grep "^JWT_SECRET=" /var/www/html/.env | cut -d'=' -f2-)
@@ -132,14 +136,18 @@ elif [ -f /var/www/html/.env ]; then
     else
         echo "Generating JWT secret..."
         su-exec erugo php -r "echo base64_encode(random_bytes(32));" >/var/www/html/storage/jwt.secret
+        chown root:erugo /var/www/html/storage/jwt.secret
+        chmod 640 /var/www/html/storage/jwt.secret
         echo "JWT secret generated, loading..."
-        export JWT_SECRET=$(cat /var/www/html/storage/jwt.secret)
+        export JWT_SECRET="$(cat /var/www/html/storage/jwt.secret)"
     fi
 else
     echo "Generating JWT secret..."
     su-exec erugo php -r "echo base64_encode(random_bytes(32));" >/var/www/html/storage/jwt.secret
+    chown root:erugo /var/www/html/storage/jwt.secret
+    chmod 640 /var/www/html/storage/jwt.secret
     echo "JWT secret generated, loading..."
-    export JWT_SECRET=$(cat /var/www/html/storage/jwt.secret)
+    export JWT_SECRET="$(cat /var/www/html/storage/jwt.secret)"
 fi
 
 # does an environment variable DB_CONNECTION exist?
@@ -169,6 +177,8 @@ export TUSD_HOOK_SECRET
 # Create an environment file for cron jobs
 echo "Creating environment file for cron jobs..."
 env | grep -E "^(APP_|DB_|REDIS_|MAIL_|QUEUE_|JWT_|ASSET_)" > /var/www/html/.env.runtime
+chown root:erugo /var/www/html/.env.runtime
+chmod 640 /var/www/html/.env.runtime
 
 # Create a temporary crontab file
 echo "* * * * * cd /var/www/html && php artisan schedule:run >> /dev/null 2>&1" > /tmp/erugo-crontab

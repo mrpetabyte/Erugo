@@ -112,7 +112,7 @@ class EmailTemplatesController extends Controller
     foreach ($templates as $template) {
       // Validate template ID to prevent path traversal attacks
       $templateId = $template['id'] ?? '';
-      if (!preg_match('/^[a-zA-Z0-9_-]+$/', $templateId)) {
+      if (!preg_match('/^[a-zA-Z0-9_-]+$/', $templateId) || $templateId === 'layout') {
         return response()->json([
           'status' => 'error',
           'message' => 'Invalid template ID',

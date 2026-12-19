@@ -198,10 +198,9 @@ class SharesController extends Controller
       if (!$refreshToken) {
         return false;
       }
-      $user = Auth::setToken($refreshToken)->user();
+      $user = \App\Support\AuthTokens::userFromRefreshToken($refreshToken);
 
-
-      if (!$user) {
+      if (!$user || !$user->active) {
         return false;
       }
       $allowedUser = $share->invite?->user;
@@ -657,10 +656,24 @@ class SharesController extends Controller
         'message' => 'Unauthorized'
       ], 401);
     }
-    if ($request->amount == -1) {
+    $validator = Validator::make($request->all(), [
+      'amount' => ['required', 'integer', 'min:-1', 'not_in:0'],
+    ]);
+    if ($validator->fails()) {
+      return response()->json([
+        'status' => 'error',
+        'message' => 'Validation failed',
+        'data' => [
+          'errors' => $validator->errors()
+        ]
+      ], 422);
+    }
+
+    $amount = (int) $request->amount;
+    if ($amount === -1) {
       $share->download_limit = null;
     } else {
-      $share->download_limit = $request->amount;
+      $share->download_limit = $amount;
     }
     $share->save();
     return response()->json([

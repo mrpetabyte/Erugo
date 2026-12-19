@@ -106,7 +106,7 @@ class ReverseSharesController extends Controller
             $guestUserId = $guestUser->id;
         }
 
-        $inviteCode = (new LongIdGenerator())->generateForInvite();
+        $inviteCode = $request->recipient_email ? null : (new LongIdGenerator())->generateForInvite();
 
         $invite = ReverseShareInvite::create([
             'user_id' => $user->id,

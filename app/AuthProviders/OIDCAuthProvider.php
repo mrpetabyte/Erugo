@@ -72,7 +72,8 @@ class OIDCAuthProvider extends BaseAuthProvider
   public function handleCallback(): AuthProviderUser
   {
     session_start();
-    $linkingData = $_SESSION['oidc_linking_data'];
+    $linkingData = $_SESSION['oidc_linking_data'] ?? null;
+    unset($_SESSION['oidc_linking_data']);
 
     \Log::info("Linking data: " . json_encode($linkingData));
 
