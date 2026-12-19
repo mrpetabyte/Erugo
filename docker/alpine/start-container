@@ -89,8 +89,9 @@ chmod -R u=rwX,g=rX,o= /var/www/html/storage
 mkdir -p /run/php
 chown -R erugo:erugo /run/php
 
-# Make sure public directory has correct permissions
-chown -R erugo:erugo /var/www/html/public
+# Keep code/public read-only for erugo; only storage and bootstrap/cache need write access
+mkdir -p /var/www/html/bootstrap/cache
+chown -R erugo:erugo /var/www/html/bootstrap/cache
 
 # if the app.key file exists, load its contents into the environment as APP_KEY, otherwise generate a new one
 if [ -f /var/www/html/storage/app.key ]; then

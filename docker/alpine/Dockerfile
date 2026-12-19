@@ -122,11 +122,13 @@ RUN addgroup erugo && \
 # Set permissions
 RUN chown -R erugo:erugo /run/php
 
-# Copy necessary files from build stages and local context
-COPY --chown=erugo:erugo . /var/www/html/
-COPY --from=composer /app/vendor /var/www/html/vendor
-COPY --from=node /app/public/build /var/www/html/public/build
-RUN rm -rf /var/www/html/.env /var/www/html/.git /var/www/html/node_modules /var/www/html/storage
+# Copy necessary files from build stages and local context as root:erugo (read-only for PHP-FPM)
+COPY --chown=root:erugo . /var/www/html/
+COPY --chown=root:erugo --from=composer /app/vendor /var/www/html/vendor
+COPY --chown=root:erugo --from=node /app/public/build /var/www/html/public/build
+RUN rm -rf /var/www/html/.env /var/www/html/.git /var/www/html/node_modules /var/www/html/storage \
+    && mkdir -p /var/www/html/bootstrap/cache \
+    && chown -R erugo:erugo /var/www/html/bootstrap/cache
 
 # Set up Laravel scheduler cron job
 RUN echo "* * * * * cd /var/www/html && php artisan schedule:run >> /dev/null 2>&1" | crontab -u erugo -

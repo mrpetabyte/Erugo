@@ -885,13 +885,8 @@ class AppLivesharesController extends Controller
             ], 422);
         }
 
-        // Check limits
-        $limitError = $this->checkLimits($liveshare, $user, $request->uploadIds);
-        if ($limitError) {
-            return $limitError;
-        }
-
         // Find completed upload sessions (with retry for race conditions)
+        // before checking limits so limits see the real completed sessions.
         $expectedCount = count($request->uploadIds);
         $maxRetries = 5;
         $sessions = null;
@@ -918,6 +913,12 @@ class AppLivesharesController extends Controller
                 'code' => 'LIVESHARE_FILE_NOT_FOUND',
                 'message' => 'Some uploads were not found or not completed'
             ], 400);
+        }
+
+        // Check limits now that all upload sessions are complete
+        $limitError = $this->checkLimits($liveshare, $user, $request->uploadIds);
+        if ($limitError) {
+            return $limitError;
         }
 
         // Collect file IDs from sessions
@@ -2285,12 +2286,20 @@ class AppLivesharesController extends Controller
             ], 410);
         }
 
-        // For email invites, verify the email matches
+        // For email invites, verify the email matches and has been confirmed
         if ($invite->type === 'email' && !$invite->isValidForEmail($user->email)) {
             return response()->json([
                 'status' => 'error',
                 'code' => 'LIVESHARE_INVITE_EMAIL_MISMATCH',
                 'message' => 'This invite was sent to a different email address'
+            ], 403);
+        }
+
+        if ($invite->type === 'email' && $user->email_unconfirmed) {
+            return response()->json([
+                'status' => 'error',
+                'code' => 'EMAIL_UNCONFIRMED',
+                'message' => 'Please confirm your email address first: use "Forgot password" to send a reset link to it.'
             ], 403);
         }
 

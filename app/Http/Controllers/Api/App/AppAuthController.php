@@ -1088,6 +1088,28 @@ class AppAuthController extends Controller
                     ], 404);
                 }
 
+                if (!$user->active) {
+                    $authState->delete();
+                    return response()->json([
+                        'status' => 'error',
+                        'code' => 'AUTH_ACCOUNT_INACTIVE',
+                        'message' => 'Account is not active'
+                    ], 403);
+                }
+
+                $alreadyLinked = UserAuthProvider::where('auth_provider_id', $provider->id)
+                    ->where('provider_user_id', $authProviderUser->sub)
+                    ->where('user_id', '!=', $user->id)
+                    ->exists();
+                if ($alreadyLinked) {
+                    $authState->delete();
+                    return response()->json([
+                        'status' => 'error',
+                        'code' => 'AUTH_PROVIDER_ALREADY_LINKED',
+                        'message' => 'This external account is already linked to another user'
+                    ], 409);
+                }
+
                 // Link the provider to the user
                 $this->linkProviderToUser($user, $provider, $authProviderUser);
                 $authState->delete();

@@ -220,8 +220,19 @@ class ExternalAuthController extends Controller
         // Find the user we're linking to
         $user = User::find($linkingUserId);
 
-        if (!$user) {
-            return redirect('/')->with('error', 'User not found');
+        if (!$user || !$user->active) {
+            session()->forget(['linkingAccount', 'linkingUserId']);
+            return redirect('/')->with('error', 'User not found or inactive');
+        }
+
+        // Prevent hijacking an external identity already linked to another user
+        $alreadyLinked = UserAuthProvider::where('auth_provider_id', $provider->id)
+            ->where('provider_user_id', $authProviderUser->sub)
+            ->where('user_id', '!=', $user->id)
+            ->exists();
+        if ($alreadyLinked) {
+            session()->forget(['linkingAccount', 'linkingUserId']);
+            return redirect('/')->with('error', 'This external account is already linked to another user.');
         }
 
         // Link the provider to the user

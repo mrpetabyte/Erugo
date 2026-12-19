@@ -65,8 +65,7 @@ class DownloadResume
 
     /**
      * Where a single "bytes=" range starts, or null if there is no usable
-     * Range header. A suffix range (the last N bytes) counts as not starting
-     * at the beginning.
+     * Range header or it is a suffix range (which must not bypass counting).
      */
     public static function rangeStart(Request $request): ?int
     {
@@ -74,7 +73,7 @@ class DownloadResume
             return null;
         }
         if ($m[1] === '') {
-            return $m[2] === '' ? null : PHP_INT_MAX;
+            return null;
         }
 
         return (int) $m[1];

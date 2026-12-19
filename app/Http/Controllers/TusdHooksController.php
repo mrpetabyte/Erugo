@@ -200,6 +200,23 @@ class TusdHooksController extends Controller
                         // in-progress batches. Stale uploads expire via maintainDb.
                         return $this->rejectUpload(413, "Total upload size would exceed maximum allowed size of {$maxSizeFormatted}. Current staged uploads: {$currentSizeFormatted}.");
                     }
+                } else {
+                    // Cap cumulative active partial bytes per user so abandoned
+                    // partial uploads cannot exhaust disk before cleanup runs.
+                    $pendingPartialsSize = UploadSession::where('user_id', $user->id)
+                        ->where('status', 'partial')
+                        ->sum('filesize');
+
+                    if ($pendingPartialsSize + $fileSize > $maxUploadSize) {
+                        $maxSizeFormatted = $this->formatBytes($maxUploadSize);
+                        Log::warning('tusd pre-create: Cumulative partial upload size exceeds max', [
+                            'user_id' => $user->id,
+                            'part_size' => $fileSize,
+                            'pending_partials_size' => $pendingPartialsSize,
+                            'max_size' => $maxUploadSize,
+                        ]);
+                        return $this->rejectUpload(413, "Total partial upload size would exceed maximum allowed size of {$maxSizeFormatted}.");
+                    }
                 }
             }
 

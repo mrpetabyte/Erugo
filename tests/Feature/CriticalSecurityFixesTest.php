@@ -290,4 +290,144 @@ class CriticalSecurityFixesTest extends TestCase
             }
         }
     }
+
+    public function test_email_templates_update_rejects_layout_id(): void
+    {
+        $admin = $this->makeUser('admin-tpl@example.com', ['admin' => true]);
+        $layoutPath = storage_path('templates/emails/layout.twig');
+
+        $this->fresh()->actingAs($admin, 'api')->putJson('/api/email-templates', [
+            [
+                'id' => 'layout',
+                'content' => 'anything',
+                'subject' => 'Test',
+                'variables' => [
+                    'header' => 'h',
+                    'content' => 'c',
+                ],
+            ],
+        ])->assertStatus(400);
+
+        $this->assertFileDoesNotExist($layoutPath);
+    }
+
+    public function test_tusd_pre_create_caps_cumulative_partial_upload_bytes(): void
+    {
+        config(['services.tusd.hook_secret' => 'test-hook-key']);
+        Setting::where('key', 'max_share_size')->update(['value' => '1']);
+        Setting::where('key', 'max_share_size_unit')->update(['value' => 'GB']);
+        app(\App\Services\SettingsService::class)->clearCache();
+
+        $user = $this->makeUser('partial-quota@example.com');
+        \App\Models\UploadSession::create([
+            'upload_id' => 'd1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+            'user_id' => $user->id,
+            'filename' => 'part1.bin',
+            'filesize' => 950 * 1024 * 1024,
+            'filetype' => 'application/octet-stream',
+            'total_chunks' => 1,
+            'chunks_received' => 0,
+            'status' => 'partial',
+        ]);
+
+        $token = \PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth::fromUser($user);
+        $response = $this->postJson('/api/tusd-hooks', [
+            'Type' => 'pre-create',
+            'Event' => [
+                'Upload' => [
+                    'Size' => 100 * 1024 * 1024,
+                    'SizeIsDeferred' => false,
+                    'IsPartial' => true,
+                    'MetaData' => [
+                        'filename' => 'part2.bin',
+                        'filetype' => 'application/octet-stream',
+                        'filesize' => (string) (200 * 1024 * 1024),
+                    ],
+                ],
+                'HTTPRequest' => [
+                    'Header' => ['Authorization' => ['Bearer ' . $token]],
+                ],
+            ],
+        ], ['Hook-Secret' => 'test-hook-key']);
+
+        $response->assertOk();
+        $response->assertJsonPath('RejectUpload', true);
+        $response->assertJsonPath('HTTPResponse.StatusCode', 413);
+    }
+
+    public function test_download_resume_rejects_suffix_range_bypass(): void
+    {
+        $request = \Illuminate\Http\Request::create('/shares/test/download', 'GET', [], [], [], [
+            'HTTP_RANGE' => 'bytes=-1000',
+            'HTTP_IF_RANGE' => '"fake-etag"',
+        ]);
+
+        $this->assertNull(\App\Support\DownloadResume::rangeStart($request));
+    }
+
+    public function test_set_download_limit_validates_amount(): void
+    {
+        $owner = $this->makeUser('limit-owner@example.com');
+        $share = \App\Models\Share::create([
+            'user_id' => $owner->id,
+            'name' => 'Limited',
+            'path' => 'test/' . uniqid(),
+            'long_id' => 'limit-' . uniqid(),
+            'size' => 10,
+            'file_count' => 1,
+            'status' => 'ready',
+            'expires_at' => now()->addDays(7),
+        ]);
+
+        foreach ([0, -2, 'abc'] as $badAmount) {
+            $this->fresh()->actingAs($owner, 'api')
+                ->postJson("/api/shares/{$share->id}/set-download-limit", ['amount' => $badAmount])
+                ->assertStatus(422);
+        }
+
+        $this->fresh()->actingAs($owner, 'api')
+            ->postJson("/api/shares/{$share->id}/set-download-limit", ['amount' => 5])
+            ->assertOk();
+        $this->assertSame(5, $share->fresh()->download_limit);
+
+        $this->fresh()->actingAs($owner, 'api')
+            ->postJson("/api/shares/{$share->id}/set-download-limit", ['amount' => -1])
+            ->assertOk();
+        $this->assertNull($share->fresh()->download_limit);
+    }
+
+    public function test_liveshare_email_invite_rejects_unconfirmed_email(): void
+    {
+        config(['erugo.liveshares' => true]);
+
+        $owner = $this->makeUser('ls-owner@example.com');
+        $recipient = $this->makeUser('ls-recipient@example.com');
+        $recipient->forceFill(['email_unconfirmed' => true])->save();
+
+        $liveshare = \App\Models\Liveshare::create([
+            'user_id' => $owner->id,
+            'name' => 'Team Space',
+            'long_id' => 'ls-' . uniqid(),
+            'path' => $owner->id . '/liveshares/ls-' . uniqid(),
+        ]);
+
+        $invite = \App\Models\LiveshareInvite::create([
+            'liveshare_id' => $liveshare->id,
+            'created_by' => $owner->id,
+            'type' => 'email',
+            'email' => $recipient->email,
+            'token' => str_repeat('a', 64),
+            'role' => 'viewer',
+            'max_uses' => 1,
+        ]);
+
+        $this->fresh()->actingAs($recipient, 'api')
+            ->postJson("/api/liveshares/invite/{$invite->token}/accept")
+            ->assertForbidden();
+
+        $this->assertDatabaseMissing('liveshare_members', [
+            'liveshare_id' => $liveshare->id,
+            'user_id' => $recipient->id,
+        ]);
+    }
 }
