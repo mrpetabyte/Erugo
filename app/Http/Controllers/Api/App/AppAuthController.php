@@ -642,7 +642,16 @@ class AppAuthController extends Controller
             ], 400);
         }
 
-        if ($user->email_verification_code !== $request->code) {
+        if (!AccountActivation::awaitingVerification($user)) {
+            return response()->json([
+                'status' => 'error',
+                'code' => 'AUTH_VERIFICATION_FAILED',
+                'message' => 'Invalid email or verification code'
+            ], 400);
+        }
+
+        $storedCode = (string) $user->email_verification_code;
+        if ($storedCode === '' || !hash_equals($storedCode, (string) $request->code)) {
             return response()->json([
                 'status' => 'error',
                 'code' => 'AUTH_VERIFICATION_FAILED',
@@ -696,7 +705,7 @@ class AppAuthController extends Controller
         $user = User::where('email', $request->email)->first();
 
         // Always return success to prevent email enumeration
-        if (!$user || $user->active) {
+        if (!$user || !AccountActivation::awaitingVerification($user)) {
             return response()->json([
                 'status' => 'success',
                 'message' => 'If an unverified account exists with this email, a new verification code has been sent.'

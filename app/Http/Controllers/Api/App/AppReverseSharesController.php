@@ -191,9 +191,9 @@ class AppReverseSharesController extends Controller
             ], 401);
         }
 
-        $user = Auth::setToken($token)->user();
+        $user = AuthTokens::userFromGuestInviteToken($token);
 
-        if (!$user) {
+        if (!$user || !$user->is_guest || !$user->active) {
             return response()->json([
                 'status' => 'error',
                 'code' => 'AUTH_UNAUTHORIZED',

@@ -181,6 +181,7 @@ Route::group(['prefix' => 'uploads', 'middleware' => ['auth']], function () {
 */
 // Public route for accepting invite with token (guest flow)
 Route::post('/reverse-shares/accept', 'AppReverseSharesController@accept')
+    ->middleware('throttle:reverse-share-accept')
     ->name('app.reverseShares.accept');
 
 // Authenticated routes

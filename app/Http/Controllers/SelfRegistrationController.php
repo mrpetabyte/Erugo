@@ -9,6 +9,7 @@ use Illuminate\Validation\Rules\Password;
 use App\Models\User;
 use App\Models\Setting;
 use App\Models\ReverseShareInvite;
+use App\Services\AccountActivation;
 use App\Mail\emailVerificationMail;
 use App\Jobs\sendEmail;
 use Carbon\Carbon;
@@ -144,6 +145,14 @@ class SelfRegistrationController extends Controller
             ], 400);
         }
 
+        // Only accounts awaiting initial email verification may be activated here
+        if (!AccountActivation::awaitingVerification($user)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Invalid email or verification code'
+            ], 400);
+        }
+
         // Check if code matches (constant-time comparison to avoid a
         // timing side channel that would speed up brute-force attempts)
         $storedCode = (string) $user->email_verification_code;
@@ -199,7 +208,7 @@ class SelfRegistrationController extends Controller
         $user = User::where('email', strtolower(trim($request->email)))->first();
 
         // Always return success to prevent email enumeration
-        if (!$user || $user->active) {
+        if (!$user || !AccountActivation::awaitingVerification($user)) {
             return response()->json([
                 'status' => 'success',
                 'message' => 'If an unverified account exists with this email, a new verification code has been sent.'

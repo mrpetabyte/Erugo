@@ -403,8 +403,11 @@ class UsersController extends Controller
       if (array_key_exists('email', $validated)) {
         $user->email = strtolower(trim($validated['email']));
       }
-      if (array_key_exists('password', $validated)) {
+      $passwordChanged = false;
+      if (array_key_exists('password', $validated) && $validated['password'] !== '') {
         $user->password = $validated['password'];
+        $user->token_version = (int) $user->token_version + 1;
+        $passwordChanged = true;
       }
       if (array_key_exists('admin', $validated)) {
         $user->admin = $validated['admin'];
@@ -414,6 +417,10 @@ class UsersController extends Controller
       }
 
       $user->save();
+
+      if ($passwordChanged) {
+        $user->tokens()->delete();
+      }
 
       return response()->json([
         'status' => 'success',

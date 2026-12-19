@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Auth;
 class AuthTokens
 {
     public const REFRESH = 'refresh';
+    public const GUEST = 'guest';
     public const FROM_SSO = 'sso';
 
     /**
@@ -25,9 +26,11 @@ class AuthTokens
 
         $token = Auth::setTTL($minutes)->claims($claims)->tokenById($user->id);
 
-        // Inline claims and the TTL stay on the JWT instance, so put them back
-        // or the next token made in this request would be a refresh token too.
+        // Inline claims, factory claims and the TTL stay on the JWT instance,
+        // so put them back or the next token made in this request would carry
+        // typ=refresh or via=sso too.
         Auth::claims([]);
+        Auth::factory()->emptyClaims();
         Auth::setTTL((int) config('jwt.ttl'));
 
         return $token;
@@ -109,9 +112,56 @@ class AuthTokens
     }
 
     /**
+     * Whether a token payload is usable as a regular access token (not a
+     * refresh token and not a guest invite token).
+     */
+    public static function payloadIsAccessToken($payload): bool
+    {
+        if (self::payloadIsRefreshToken($payload)) {
+            return false;
+        }
+
+        if (self::claim($payload, 'typ') === self::GUEST) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * The guest user a reverse-share invite token belongs to, or null if it
+     * isn't a valid guest invite token for an active guest account.
+     */
+    public static function userFromGuestInviteToken(?string $token): ?User
+    {
+        if (!$token) {
+            return null;
+        }
+
+        try {
+            $payload = Auth::setToken($token)->getPayload();
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        if (self::claim($payload, 'typ') !== self::GUEST) {
+            return null;
+        }
+
+        $user = User::find(self::claim($payload, 'sub'));
+
+        if (!$user || !$user->is_guest || !$user->active || !self::payloadIsCurrent($payload, $user)) {
+            return null;
+        }
+
+        return $user;
+    }
+
+    /**
      * The user a token belongs to, for code that reads a token itself rather
      * than through the auth guard (the tusd hooks). Null if the token is
-     * invalid or was issued before the user's last password change.
+     * invalid, not an access token, for an inactive user, or was issued before
+     * the user's last password change.
      */
     public static function userFromToken(?string $token): ?User
     {
@@ -125,9 +175,13 @@ class AuthTokens
             return null;
         }
 
+        if (!self::payloadIsAccessToken($payload)) {
+            return null;
+        }
+
         $user = User::find(self::claim($payload, 'sub'));
 
-        if (!$user || !self::payloadIsCurrent($payload, $user)) {
+        if (!$user || !$user->active || !self::payloadIsCurrent($payload, $user)) {
             return null;
         }
 

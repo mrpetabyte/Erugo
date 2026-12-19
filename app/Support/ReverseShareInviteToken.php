@@ -25,6 +25,7 @@ class ReverseShareInviteToken
         $token = Auth::setTTL($minutes)->claims(['typ' => 'guest'])->tokenById($guest->id);
         Auth::setTTL((int) config('jwt.ttl'));
         Auth::claims([]);
+        Auth::factory()->emptyClaims();
 
         return Crypt::encryptString($token);
     }

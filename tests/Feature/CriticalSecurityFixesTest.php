@@ -1,0 +1,214 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\ReverseShareInvite;
+use App\Models\Setting;
+use App\Models\User;
+use App\Support\ApiTokens;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Queue;
+use Tests\TestCase;
+
+class CriticalSecurityFixesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const PASSWORD = 'secure-password-1';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Cache::flush();
+        $this->seed();
+        Queue::fake();
+        Setting::where('key', 'allow_reverse_shares')->update(['value' => 'true']);
+    }
+
+    private function makeUser(string $email, array $flags = []): User
+    {
+        return User::createAccount([
+            'name' => 'User',
+            'email' => $email,
+            'password' => self::PASSWORD,
+        ], $flags + ['active' => true, 'admin' => false]);
+    }
+
+    private function fresh(): static
+    {
+        $this->app['auth']->forgetGuards();
+        $this->app['tymon.jwt']->unsetToken();
+        $this->app['tymon.jwt.auth']->unsetToken();
+
+        return $this;
+    }
+
+    private function webLogin(User $user): array
+    {
+        $response = $this->fresh()->postJson('/api/auth/login', [
+            'email' => $user->email,
+            'password' => self::PASSWORD,
+        ])->assertOk();
+
+        return [
+            'access' => $response->json('data.access_token'),
+            'refresh' => $response->getCookie('refresh_token', false)->getValue(),
+        ];
+    }
+
+    private function appLogin(User $user): array
+    {
+        $response = $this->fresh()->postJson('/api/app/v1/auth/login', [
+            'email' => $user->email,
+            'password' => self::PASSWORD,
+        ])->assertOk();
+
+        return [
+            'access' => $response->json('data.access_token'),
+            'refresh' => $response->json('data.refresh_token'),
+        ];
+    }
+
+    public function test_email_invite_to_admin_has_no_invite_code_and_cannot_take_over_account(): void
+    {
+        $attacker = $this->makeUser('attacker@example.com');
+        $admin = $this->makeUser('admin@example.com', ['admin' => true]);
+
+        $response = $this->actingAs($attacker, 'api')->postJson('/api/reverse-shares/invite', [
+            'recipient_name' => 'Admin',
+            'recipient_email' => $admin->email,
+        ])->assertOk();
+
+        $this->assertNull($response->json('data.invite.invite_code'));
+
+        // Even if an existing invite row had both an invite_code and a real user's ID
+        // (after accept-by-id), the public accept endpoint must refuse to issue a token.
+        $invite = ReverseShareInvite::first();
+        $invite->invite_code = 'legacy-leaked-code';
+        $invite->save();
+
+        $this->fresh()->actingAs($admin, 'api')
+            ->postJson('/api/reverse-shares/accept-by-id', ['invite_id' => $invite->id])
+            ->assertOk();
+
+        $this->assertSame($admin->id, $invite->fresh()->guest_user_id);
+
+        $this->fresh()->postJson('/api/reverse-shares/accept', [
+            'invite_code' => 'legacy-leaked-code',
+        ])->assertNotFound();
+    }
+
+    public function test_link_only_guest_invite_still_works(): void
+    {
+        $sender = $this->makeUser('sender@example.com');
+
+        $code = $this->actingAs($sender, 'api')->postJson('/api/reverse-shares/invite', [
+            'label' => 'Guest Drop',
+        ])->assertOk()->json('data.invite.invite_code');
+
+        $this->assertNotEmpty($code);
+
+        $response = $this->fresh()->postJson('/api/reverse-shares/accept', [
+            'invite_code' => $code,
+        ])->assertOk()
+            ->assertJsonPath('data.invite_label', 'Guest Drop');
+        $this->assertTrue((bool) $response->json('data.guest'));
+    }
+
+    public function test_admin_deactivated_user_cannot_self_reactivate_via_verification_endpoints(): void
+    {
+        $user = $this->makeUser('deactivated@example.com', ['active' => false]);
+        $user->forceFill([
+            'email_verified_at' => now(),
+            'email_verification_code' => '123456',
+            'email_verification_code_expires_at' => now()->addMinutes(15),
+        ])->save();
+
+        // Web resend must not issue a code for an already-verified deactivated account.
+        $this->postJson('/api/auth/resend-verification', ['email' => $user->email])->assertOk();
+        $this->assertSame('123456', $user->fresh()->email_verification_code);
+
+        // App resend must not issue a code either.
+        $this->postJson('/api/app/v1/auth/resend-verification', ['email' => $user->email])->assertOk();
+        $this->assertSame('123456', $user->fresh()->email_verification_code);
+
+        // Even with a matching code, verify-email must refuse to reactivate the account.
+        $this->postJson('/api/auth/verify-email', [
+            'email' => $user->email,
+            'code' => '123456',
+        ])->assertStatus(400);
+        $this->assertFalse((bool) $user->fresh()->active);
+
+        $this->postJson('/api/app/v1/auth/verify-email', [
+            'email' => $user->email,
+            'code' => '123456',
+        ])->assertStatus(400);
+        $this->assertFalse((bool) $user->fresh()->active);
+    }
+
+    public function test_refresh_tokens_are_rejected_as_access_tokens(): void
+    {
+        $user = $this->makeUser('refresh@example.com');
+        $web = $this->webLogin($user);
+        $app = $this->appLogin($user);
+
+        $this->fresh()->getJson('/api/users/me', [
+            'Authorization' => 'Bearer ' . $web['refresh'],
+        ])->assertUnauthorized();
+
+        $this->fresh()->getJson('/api/users/me', [
+            'Authorization' => 'Bearer ' . $app['refresh'],
+        ])->assertUnauthorized();
+
+        $this->fresh()->getJson('/api/users/me', [
+            'Authorization' => 'Bearer ' . $app['access'],
+        ])->assertOk();
+    }
+
+    public function test_deactivated_user_access_token_is_immediately_rejected(): void
+    {
+        $user = $this->makeUser('active@example.com');
+        $session = $this->appLogin($user);
+
+        $this->fresh()->getJson('/api/users/me', [
+            'Authorization' => 'Bearer ' . $session['access'],
+        ])->assertOk();
+
+        $user->active = false;
+        $user->save();
+
+        $this->fresh()->getJson('/api/users/me', [
+            'Authorization' => 'Bearer ' . $session['access'],
+        ])->assertUnauthorized();
+    }
+
+    public function test_admin_password_update_revokes_existing_sessions_and_api_tokens(): void
+    {
+        $admin = $this->makeUser('admin-pw@example.com', ['admin' => true]);
+        $user = $this->makeUser('target@example.com');
+
+        $adminSession = $this->webLogin($admin);
+        $userSession = $this->appLogin($user);
+
+        $user->createToken('CLI', [ApiTokens::SHARES_READ]);
+        $this->assertSame(1, $user->tokens()->count());
+
+        $this->fresh()->putJson("/api/users/{$user->id}", [
+            'password' => 'new-admin-password-2',
+            'password_confirmation' => 'new-admin-password-2',
+        ], [
+            'Authorization' => 'Bearer ' . $adminSession['access'],
+        ])->assertOk();
+
+        $this->assertSame(0, $user->fresh()->tokens()->count());
+
+        $this->fresh()->getJson('/api/users/me', [
+            'Authorization' => 'Bearer ' . $userSession['access'],
+        ])->assertUnauthorized();
+
+        $this->fresh()->postJson('/api/app/v1/auth/refresh', [
+            'refresh_token' => $userSession['refresh'],
+        ])->assertUnauthorized();
+    }
+}

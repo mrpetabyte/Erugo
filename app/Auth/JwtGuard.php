@@ -24,7 +24,12 @@ class JwtGuard extends BaseJwtGuard
         ) {
             $user = $this->provider->retrieveById($payload['sub']);
 
-            if ($user && \App\Support\AuthTokens::payloadIsCurrent($payload, $user)) {
+            if (
+                $user
+                && $user->active
+                && \App\Support\AuthTokens::payloadIsAccessToken($payload)
+                && \App\Support\AuthTokens::payloadIsCurrent($payload, $user)
+            ) {
                 $this->setUser($user);
             }
 

@@ -198,10 +198,9 @@ class SharesController extends Controller
       if (!$refreshToken) {
         return false;
       }
-      $user = Auth::setToken($refreshToken)->user();
+      $user = \App\Support\AuthTokens::userFromRefreshToken($refreshToken);
 
-
-      if (!$user) {
+      if (!$user || !$user->active) {
         return false;
       }
       $allowedUser = $share->invite?->user;
