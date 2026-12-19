@@ -31,7 +31,7 @@ export ASSET_URL=/
 # value that was last saved by the application (stored in storage/cors.origin).
 if [ -z "$CORS_ORIGIN" ]; then
     if [ -f /var/www/html/storage/cors.origin ]; then
-        export CORS_ORIGIN=$(cat /var/www/html/storage/cors.origin)
+        export CORS_ORIGIN="$(cat /var/www/html/storage/cors.origin)"
         echo "Loaded CORS_ORIGIN from storage: $CORS_ORIGIN"
     fi
 fi
@@ -95,24 +95,28 @@ chown -R erugo:erugo /var/www/html/public
 # if the app.key file exists, load its contents into the environment as APP_KEY, otherwise generate a new one
 if [ -f /var/www/html/storage/app.key ]; then
     echo "App key already exists, loading..."
-    export APP_KEY=$(cat /var/www/html/storage/app.key)
+    export APP_KEY="$(cat /var/www/html/storage/app.key)"
 else
     # generate app key
     echo "Generating app key..."
     su-exec erugo php artisan key:generate --force --show >/var/www/html/storage/app.key
+    chown root:erugo /var/www/html/storage/app.key
+    chmod 640 /var/www/html/storage/app.key
     echo "App key generated, loading..."
-    export APP_KEY=$(cat /var/www/html/storage/app.key)
+    export APP_KEY="$(cat /var/www/html/storage/app.key)"
 fi
 
 # if the jwt.secret file exists, load its contents into the environment as JWT_SECRET, otherwise generate a new one
 if [ -f /var/www/html/storage/jwt.secret ]; then
     echo "JWT secret already exists, loading..."
-    export JWT_SECRET=$(cat /var/www/html/storage/jwt.secret)
+    export JWT_SECRET="$(cat /var/www/html/storage/jwt.secret)"
 else
     echo "Generating JWT secret..."
     su-exec erugo php -r "echo base64_encode(random_bytes(32));" >/var/www/html/storage/jwt.secret
+    chown root:erugo /var/www/html/storage/jwt.secret
+    chmod 640 /var/www/html/storage/jwt.secret
     echo "JWT secret generated, loading..."
-    export JWT_SECRET=$(cat /var/www/html/storage/jwt.secret)
+    export JWT_SECRET="$(cat /var/www/html/storage/jwt.secret)"
 fi
 
 # does and environment variable DB_CONNECTION exist?
@@ -139,6 +143,8 @@ export TUSD_HOOK_SECRET
 echo "Creating environment file for cron jobs..."
 env | grep -E "^(APP_|DB_|REDIS_|MAIL_|QUEUE_|JWT_|ASSET_)" | \
   awk -F= '{key=$1; val=substr($0, length($1)+2); gsub(/[\\"$]/, "\\\\&", val); printf "%s=\"%s\"\n", key, val}' > /var/www/html/.env
+chown root:erugo /var/www/html/.env
+chmod 640 /var/www/html/.env
 
 # Create a temporary crontab file
 echo "* * * * * cd /var/www/html && php artisan schedule:run >> /dev/null 2>&1" > /tmp/erugo-crontab

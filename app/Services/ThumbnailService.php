@@ -221,6 +221,18 @@ class ThumbnailService
         // JPEGs named .DNG, for one. Go by the contents when they're an
         // ordinary image.
         $actualType = @mime_content_type($sourcePath) ?: null;
+        if ($actualType !== null && (
+            str_starts_with($actualType, 'text/')
+            || in_array($actualType, [
+                'image/svg+xml',
+                'application/xml',
+                'application/xhtml+xml',
+                'application/javascript',
+                'application/x-httpd-php',
+            ], true)
+        )) {
+            return false;
+        }
         if ($actualType !== $mimeType && in_array($actualType, self::THUMB_IMAGE_TYPES)) {
             // Read from the bytes, not the path: given a path, ImageMagick
             // picks its decoder from the extension, and some builds then try
@@ -435,7 +447,7 @@ class ThumbnailService
 
         // Try ffmpeg first
         $command = sprintf(
-            'ffmpeg -i %s -vframes 1 -y %s 2>&1',
+            'ffmpeg -nostdin -protocol_whitelist file -i %s -vframes 1 -y %s 2>&1',
             escapeshellarg($heicPath),
             escapeshellarg($tempPath)
         );
@@ -467,8 +479,8 @@ class ThumbnailService
             if (!$extracted) {
                 $tempPath = $outputPath . '.tmp.png';
                 $command = sprintf(
-                    'convert %s[0] -thumbnail %dx%d %s 2>&1',
-                    escapeshellarg($heicPath),
+                    'convert %s -thumbnail %dx%d %s 2>&1',
+                    escapeshellarg('heic:' . $heicPath . '[0]'),
                     $width,
                     $width,
                     escapeshellarg($tempPath)
@@ -513,7 +525,7 @@ class ThumbnailService
 
         // Try to extract a frame at 1 second
         $command = sprintf(
-            'ffmpeg -ss 00:00:01 -i %s -vframes 1 -vf "scale=%d:-1" -y %s 2>/dev/null',
+            'ffmpeg -nostdin -protocol_whitelist file -ss 00:00:01 -i %s -vframes 1 -vf "scale=%d:-1" -y %s 2>/dev/null',
             escapeshellarg($videoPath),
             $width,
             escapeshellarg($tempPath)
@@ -524,7 +536,7 @@ class ThumbnailService
         // If that fails, try first frame
         if ($returnCode !== 0 || !file_exists($tempPath)) {
             $command = sprintf(
-                'ffmpeg -i %s -vframes 1 -vf "scale=%d:-1" -y %s 2>/dev/null',
+                'ffmpeg -nostdin -protocol_whitelist file -i %s -vframes 1 -vf "scale=%d:-1" -y %s 2>/dev/null',
                 escapeshellarg($videoPath),
                 $width,
                 escapeshellarg($tempPath)
@@ -551,7 +563,7 @@ class ThumbnailService
 
         // Extract embedded cover art from audio file
         $command = sprintf(
-            'ffmpeg -i %s -an -vcodec copy -y %s 2>/dev/null',
+            'ffmpeg -nostdin -protocol_whitelist file -i %s -an -vcodec copy -y %s 2>/dev/null',
             escapeshellarg($audioPath),
             escapeshellarg($tempPath)
         );
@@ -561,7 +573,7 @@ class ThumbnailService
         // If direct copy fails, try extracting as image
         if ($returnCode !== 0 || !file_exists($tempPath)) {
             $command = sprintf(
-                'ffmpeg -i %s -an -vf "scale=%d:-1" -y %s 2>/dev/null',
+                'ffmpeg -nostdin -protocol_whitelist file -i %s -an -vf "scale=%d:-1" -y %s 2>/dev/null',
                 escapeshellarg($audioPath),
                 $width,
                 escapeshellarg($tempPath)
@@ -640,12 +652,24 @@ class ThumbnailService
             return;
         }
 
+        // Only extract safe raster cover images and verify bytes before handing to ImageMagick
+        $coverExt = strtolower((string) pathinfo($coverImage, PATHINFO_EXTENSION));
+        if (!in_array($coverExt, ['jpg', 'jpeg', 'png', 'gif', 'webp'], true)) {
+            $zip->close();
+            return;
+        }
+
         // Extract cover to temp file
-        $tempPath = $outputPath . '.tmp.' . pathinfo($coverImage, PATHINFO_EXTENSION);
+        $tempPath = $outputPath . '.tmp.' . $coverExt;
         $coverData = $zip->getFromName($coverImage);
         $zip->close();
 
         if (!$coverData) {
+            return;
+        }
+
+        $coverMime = (new \finfo(FILEINFO_MIME_TYPE))->buffer($coverData);
+        if (!in_array($coverMime, ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], true)) {
             return;
         }
 
@@ -789,8 +813,8 @@ class ThumbnailService
         // Use ImageMagick to convert PSD to temporary PNG
         // [0] selects the composite/flattened image layer
         $convertCommand = sprintf(
-            'convert %s[0] -thumbnail %dx%d %s 2>/dev/null',
-            escapeshellarg($psdPath),
+            'convert %s -thumbnail %dx%d %s 2>/dev/null',
+            escapeshellarg('psd:' . $psdPath . '[0]'),
             $width,
             $width,
             escapeshellarg($tempPath)
@@ -860,8 +884,8 @@ class ThumbnailService
             // libraw and isn't installed.
             if (!is_file($tempPath) || filesize($tempPath) === 0) {
                 shell_exec(sprintf(
-                    'convert tiff:%s[0] %s -thumbnail %dx%d %s 2>/dev/null',
-                    escapeshellarg($dngPath),
+                    'convert %s %s -thumbnail %dx%d %s 2>/dev/null',
+                    escapeshellarg('tiff:' . $dngPath . '[0]'),
                     $upright,
                     $width,
                     $width,

@@ -333,7 +333,7 @@ class BackgroundsController extends Controller
         $tempPath = $outputPath . '.tmp.png';
         
         $command = sprintf(
-            'ffmpeg -ss 00:00:01 -i %s -vframes 1 -vf "scale=100:-1" -y %s 2>/dev/null',
+            'ffmpeg -nostdin -protocol_whitelist file -ss 00:00:01 -i %s -vframes 1 -vf "scale=100:-1" -y %s 2>/dev/null',
             escapeshellarg($videoPath),
             escapeshellarg($tempPath)
         );
@@ -343,7 +343,7 @@ class BackgroundsController extends Controller
         // If seeking to 1 second failed (video too short), try from start
         if ($returnCode !== 0 || !file_exists($tempPath)) {
             $command = sprintf(
-                'ffmpeg -i %s -vframes 1 -vf "scale=100:-1" -y %s 2>/dev/null',
+                'ffmpeg -nostdin -protocol_whitelist file -i %s -vframes 1 -vf "scale=100:-1" -y %s 2>/dev/null',
                 escapeshellarg($videoPath),
                 escapeshellarg($tempPath)
             );

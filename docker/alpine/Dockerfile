@@ -88,6 +88,9 @@ RUN apk add --no-cache \
     && ln -sf /usr/bin/php84 /usr/bin/php \
     && rm -rf /var/cache/apk/*
 
+# Replace the default open ImageMagick policy with a restrictive allowlist
+COPY ./docker/alpine/imagemagick-policy.xml /etc/ImageMagick-7/policy.xml
+
 # Download and install tusd for the correct architecture
 ENV TUSD_VERSION=2.10.4
 RUN TUSD_ARCH="${TARGETARCH:-$(uname -m)}" && \

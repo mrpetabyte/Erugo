@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policymap [
+  <!ELEMENT policymap (policy)*>
+  <!ATTLIST policymap xmlns CDATA #FIXED "">
+
+  <!ELEMENT policy EMPTY>
+  <!ATTLIST policy
+    xmlns   CDATA   #FIXED ""
+    domain  NMTOKEN #REQUIRED
+    name    NMTOKEN #IMPLIED
+    pattern CDATA   #IMPLIED
+    rights  NMTOKEN #IMPLIED
+    stealth NMTOKEN #IMPLIED
+    value   CDATA   #IMPLIED
+  >
+]>
+
+<!--
+  Hardened ImageMagick security policy for Erugo.
+  Denies all coders, delegates, filters, indirect file reads, and dangerous
+  modules by default, allowing only safe raster formats plus read-only SVG
+  for admin logo/favicon rasterization.
+-->
+<policymap>
+  <policy domain="Undefined" rights="none"/>
+
+  <!-- Resource limits -->
+  <policy domain="resource" name="thread" value="2"/>
+  <policy domain="resource" name="time" value="30"/>
+  <policy domain="resource" name="memory" value="256MiB"/>
+  <policy domain="resource" name="map" value="512MiB"/>
+  <policy domain="resource" name="disk" value="512MiB"/>
+  <policy domain="resource" name="area" value="128MP"/>
+  <policy domain="resource" name="width" value="16KP"/>
+  <policy domain="resource" name="height" value="16KP"/>
+  <policy domain="resource" name="list-length" value="32"/>
+
+  <!-- Disable external delegates and image filters -->
+  <policy domain="delegate" rights="none" pattern="*"/>
+  <policy domain="filter" rights="none" pattern="*"/>
+
+  <!-- Disable scripting and network/video modules -->
+  <policy domain="module" rights="none" pattern="{MSL,URL,VIDEO}"/>
+
+  <!-- Disallow stdin/stdout, indirect @file reads, and pipe execution -->
+  <policy domain="path" rights="none" pattern="-"/>
+  <policy domain="path" rights="none" pattern="@*"/>
+  <policy domain="path" rights="none" pattern="|*"/>
+
+  <!-- System hardening -->
+  <policy domain="system" name="symlink" rights="none" pattern="follow"/>
+  <policy domain="system" name="svg" rights="none" pattern="substitute-entities"/>
+  <policy domain="system" name="filename:literal" value="true"/>
+
+  <!-- Default-deny coders, then allowlist safe formats -->
+  <policy domain="coder" rights="none" pattern="*"/>
+  <policy domain="coder" rights="read|write" pattern="{JPEG,JPG,PNG,PNG00,PNG8,PNG24,PNG32,PNG48,PNG64,GIF,GIF87,WEBP,AVIF,TIFF,TIFF64,TIF,PSD,PSB,HEIC,HEIF}"/>
+  <policy domain="coder" rights="read" pattern="{SVG,RSVG}"/>
+</policymap>

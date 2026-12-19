@@ -70,6 +70,9 @@ RUN apk add --no-cache \
     && ln -sf /usr/bin/php84 /usr/bin/php \
     && rm -rf /var/cache/apk/*
 
+# Replace the default open ImageMagick policy with a restrictive allowlist
+COPY ./imagemagick-policy.xml /etc/ImageMagick-7/policy.xml
+
 # Install Composer
 RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
 

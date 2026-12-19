@@ -115,6 +115,14 @@
         }
     }
 
+    # Never execute PHP files inside symlinked upload/asset directories
+    @uploaded_php {
+        path_regexp (?i)^/(storage|backgrounds|images)/.*\.php(/|$)
+    }
+    handle @uploaded_php {
+        respond 404
+    }
+
     # Handle everything else with Laravel
     handle {
         # Handle static files first

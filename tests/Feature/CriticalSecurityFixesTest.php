@@ -211,4 +211,83 @@ class CriticalSecurityFixesTest extends TestCase
             'refresh_token' => $userSession['refresh'],
         ])->assertUnauthorized();
     }
+
+    public function test_epub_thumbnail_rejects_non_raster_cover_extension(): void
+    {
+        $dir = sys_get_temp_dir() . '/erugo-epub-sec-' . uniqid();
+        mkdir($dir, 0700, true);
+        $epub = $dir . '/malicious.epub';
+        $thumb = $dir . '/thumb.webp';
+
+        try {
+            $zip = new \ZipArchive();
+            $this->assertTrue($zip->open($epub, \ZipArchive::CREATE));
+            $zip->addFromString('content.opf', '<?xml version="1.0"?><package><metadata><meta name="cover" content="c"/></metadata><manifest><item id="c" href="evil.svg"/></manifest></package>');
+            $zip->addFromString('evil.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>');
+            $zip->close();
+
+            $made = app(\App\Services\ThumbnailService::class)
+                ->generateThumbnailFromPath($epub, $thumb, 'application/epub+zip', 'malicious.epub');
+
+            $this->assertFalse($made);
+            $this->assertFileDoesNotExist($thumb);
+        } finally {
+            array_map('unlink', glob($dir . '/*') ?: []);
+            @rmdir($dir);
+        }
+    }
+
+    public function test_thumbnail_service_rejects_text_payload_disguised_as_media(): void
+    {
+        $dir = sys_get_temp_dir() . '/erugo-mime-sec-' . uniqid();
+        mkdir($dir, 0700, true);
+        $playlist = $dir . '/fake.mp4';
+        $svgAsPsd = $dir . '/fake.psd';
+        $thumb = $dir . '/thumb.webp';
+
+        try {
+            file_put_contents($playlist, "#EXTM3U\nhttp://127.0.0.1:8080/internal\n");
+            file_put_contents($svgAsPsd, '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+
+            $service = app(\App\Services\ThumbnailService::class);
+            $this->assertFalse($service->generateThumbnailFromPath($playlist, $thumb, 'video/mp4', 'fake.mp4'));
+            $this->assertFalse($service->generateThumbnailFromPath($svgAsPsd, $thumb, 'image/vnd.adobe.photoshop', 'fake.psd'));
+            $this->assertFileDoesNotExist($thumb);
+        } finally {
+            array_map('unlink', glob($dir . '/*') ?: []);
+            @rmdir($dir);
+        }
+    }
+
+    public function test_application_url_sanitizes_cors_origin_file(): void
+    {
+        $admin = $this->makeUser('admin-cors@example.com', ['admin' => true]);
+        $corsFile = storage_path('cors.origin');
+        $hadFile = file_exists($corsFile);
+        $previous = $hadFile ? file_get_contents($corsFile) : null;
+
+        try {
+            $this->fresh()->actingAs($admin, 'api')->putJson('/api/settings', [
+                'settings' => [
+                    ['key' => 'application_url', 'value' => "https://example.com\nLD_PRELOAD=/tmp/evil.so"],
+                ],
+            ])->assertOk();
+
+            $this->assertSame('', file_get_contents($corsFile));
+
+            $this->fresh()->actingAs($admin, 'api')->putJson('/api/settings', [
+                'settings' => [
+                    ['key' => 'application_url', 'value' => 'https://example.com'],
+                ],
+            ])->assertOk();
+
+            $this->assertSame('https://example.com', file_get_contents($corsFile));
+        } finally {
+            if ($hadFile) {
+                file_put_contents($corsFile, $previous);
+            } elseif (file_exists($corsFile)) {
+                unlink($corsFile);
+            }
+        }
+    }
 }
