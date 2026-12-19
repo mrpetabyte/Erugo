@@ -695,36 +695,27 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
     <template v-else>
       <div class="share-status">
         <template v-if="shareExpired">
-          <h1>
-            <HeartCrack />
-            {{ $t('share.expired') }}
-          </h1>
+          <div class="status-badge"><HeartCrack /></div>
+          <h1>{{ $t('share.expired') }}</h1>
           <p>{{ $t('share.expired.message') }}</p>
         </template>
         <template v-else-if="downloadLimitReached">
-          <h1>
-            <TrendingDown />
-            {{ $t('share.download_limit_reached') }}
-          </h1>
-          <p>
-            {{ $t('share.download_limit_reached.message') }}
-          </p>
+          <div class="status-badge"><TrendingDown /></div>
+          <h1>{{ $t('share.download_limit_reached') }}</h1>
+          <p>{{ $t('share.download_limit_reached.message') }}</p>
         </template>
         <template v-else-if="shareNotFound">
-          <div class="my-5">
-            <FileX />
-          </div>
-          <h1>
-            {{ $t('share.not_found') }}
-          </h1>
-          <div class="download-button-container">
-            <button class="download-button" @click="goToLogin">
-              <KeyRound aria-hidden="true" />
-              {{ $t('share.not_found.login') }}
-            </button>
-          </div>
+          <div class="status-badge"><FileX /></div>
+          <h1>{{ $t('share.not_found') }}</h1>
+          <button class="download-button status-action" @click="goToLogin">
+            <KeyRound aria-hidden="true" />
+            {{ $t('share.not_found.login') }}
+          </button>
         </template>
-        <h1 v-else>{{ $t('share.data_loading') }}</h1>
+        <template v-else>
+          <div class="status-badge"><Loader2 class="status-spinner" /></div>
+          <h1>{{ $t('share.data_loading') }}</h1>
+        </template>
       </div>
     </template>
   </div>
@@ -1378,6 +1369,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 .password-input-container {
   width: 100%;
   max-width: 460px;
+  max-height: 100%;
+  overflow-y: auto;
   margin: auto;
   display: flex;
   flex-direction: column;
@@ -1421,6 +1414,67 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
 .error-message {
   margin-top: -24px;
+}
+
+// ── Status states (expired / limit reached / not found / loading) ─────────
+
+.share-status {
+  width: 100%;
+  max-width: 460px;
+  max-height: 100%;
+  overflow-y: auto;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 28px;
+
+  h1 {
+    font-size: 24px;
+    font-weight: 650;
+    letter-spacing: -0.4px;
+    margin: 0 0 8px;
+  }
+
+  p {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--dl-muted);
+    margin: 0;
+  }
+}
+
+.status-badge {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--dl-accent-soft);
+  color: var(--dl-accent);
+
+  svg {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+  }
+}
+
+.status-spinner {
+  animation: spin 1.2s linear infinite;
+}
+
+.status-action {
+  margin: 20px 0 0;
+  gap: 8px;
+
+  svg {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+  }
 }
 
 // ── Preview ────────────────────────────────────────────────────────────────
