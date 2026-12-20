@@ -2,7 +2,7 @@
 
 Use this document when asked to perform a security review and dependency upgrade for Erugo. It captures the environment quirks, the exact commands that worked, the current baseline, security review checkpoints, and the known upgrade blockers so another agent can repeat the process without rediscovering them.
 
-Last completed review: **2026-12-19**
+Last completed review: **2026-12-20**
 
 ## 1. Ground rules
 
@@ -30,22 +30,25 @@ Last completed review: **2026-12-19**
 - Shell: PowerShell 5.1 (or `cmd.exe`) on Windows
 - Host Node: `v24.21.0`
 - Host npm: `12.0.2`
-- Production runtime: **PHP 8.4** (`php84 8.4.29-r0`, Dockerfile enforces `PHP_VERSION_ID >= 80427 && < 80500`), **Node 22** build stage (`node:22-alpine`), **Alpine 3.24**, **Caddy 2.11.9**, **tusd 2.10.4**, **Supervisor 4.3.0**, **ImageMagick 7.1.2.38** (hardened `/etc/ImageMagick-7/policy.xml`), **FFmpeg 8.1.4**, **ExifTool 13.68**, **Poppler 25.12.0**
+- Production runtime: **PHP 8.4** (`php84 8.4.29-r0`, Dockerfile enforces `PHP_VERSION_ID >= 80429 && < 80500` on `amd64`, temporarily allowing `80428` on `arm64` until Alpine's arm builders publish `8.4.29`), **Node 22** build stage (`node:22-alpine`), **Alpine 3.24**, **Caddy 2.11.9**, **tusd 2.10.4**, **Supervisor 4.3.0**, **ImageMagick 7.1.2.38** (hardened `/etc/ImageMagick-7/policy.xml`), **FFmpeg 8.1.4**, **ExifTool 13.68**, **Poppler 25.12.0**
 - CI runtime (`.github/workflows/tests.yml`): PHP `8.4`, Node `22`
 - Backend package manager: Composer
 - Frontend package manager: npm
 - Tests: PHPUnit 12, using in-memory SQLite and a testing `APP_KEY` from `phpunit.xml`, plus `node tests/frontend/static-checks.mjs` and `node tests/frontend/translations.mjs`
 - **Do not use WSL PHP 8.5 for Composer resolution** — always resolve against PHP 8.4 so lockfiles match the Docker runtime and CI.
 
-## 3. Baseline after the 2026-12-19 review
+## 3. Baseline after the 2026-12-20 review (incl. upstream `v0.5.1`)
 
-Commits created during the review (on branch `security_upgrade_runbook_review`):
+Commits created during the review and `v0.5.1` merge (on branch `security_upgrade_runbook_review`):
 
 | Commit | Purpose |
 |---|---|
 | `ad1c60e` | Prevent reverse-share invite account takeover & 2FA bypass, block deactivated self-reactivation, harden `JwtGuard`/`AuthTokens` (fix `Factory::$claims` leak, reject refresh/guest tokens as access tokens, enforce `$user->active`), revoke sessions/API tokens on admin password update, add `reverse-share-accept` rate limiter |
 | `644aa60` | Ship default-deny ImageMagick `policy.xml` (using `rsvg:` for admin SVG conversion), validate EPUB cover extensions/MIME, reject text/markup MIME mismatches in `ThumbnailService`, restrict FFmpeg to `-nostdin -protocol_whitelist file`, quote `convert` coder prefixes, quote `start-container` exports + `0640` secret permissions, sanitize `storage/cors.origin`, block `*.php` under upload symlinks in Caddy, bind `tusd` to `127.0.0.1` |
 | `837fbe7` | Patch 5 npm vulnerabilities (4 High including Rollup path traversal, 1 Moderate) via `npm audit fix` |
+| `8615aac` | Cap cumulative `partial` upload bytes, block `layout.twig` edits, clear `oidc_linking_data` after read & harden external auth linking, harden liveshare invites/filenames, block suffix `Range` bypasses in `DownloadResume`, validate `setDownloadLimit()` `amount`, enforce read-only `root:erugo` webroot + writable `bootstrap/cache`, add `X-Frame-Options "SAMEORIGIN"` to prod Caddyfile, and drop raw `header_up X-Forwarded-*` overrides on `/files/*` |
+| `2685666` | Merge upstream Erugo `v0.5.1` (`7690642`): fix `GHSA-7qj9-p3w3-75fv` RCE (`storage/app/bundles` extraction, Caddy hex upload ID guard + `127.0.0.1:8080`, `tusd -host 127.0.0.1`) and bump Dockerfile PHP floor to `80429` (`80428` arm64) |
+| `5c68042` | Close residual `v0.5.1` gaps: strictly reject mixed/invalid/empty `PartialUploads` in `preCreate()`, cap bundle manifest at 10 MiB, stream-extract bundles with cumulative byte limit & symlink skipping, deduplicate manifest paths, clean up failed bundles and `postTerminate()`, enforce hex upload IDs in `bundleExtractPath()` & verify endpoints, align `docker/dev/Dockerfile` PHP floor |
 
 Key versions at that point:
 
@@ -77,9 +80,9 @@ Key versions at that point:
 - Audit and verification state after the review:
   - `composer audit --locked`: **0 advisories** (also verified via OSV batch query)
   - `npm audit --audit-level=low`: **0 vulnerabilities**
-  - PHPUnit (with hardened `imagemagick-policy.xml`): **781 tests** passing (780/781 on full suite run before 1-line `cors.origin` fix; `CriticalSecurityFixesTest` 9/9 passed afterwards)
+  - PHPUnit (Alpine 3.24, PHP `8.4.29`, hardened `imagemagick-policy.xml`): **791 passed (4232 assertions), 0 failures, 0 warnings**
   - `npm run build` + `tests/frontend/static-checks.mjs` + `tests/frontend/translations.mjs`: passed
-  - `docker build -f docker/alpine/Dockerfile -t erugo-prod .`: succeeded
+  - `docker build -f docker/alpine/Dockerfile -t erugo-prod .` + `caddy validate` (prod & dev): succeeded
 
 These versions are a baseline, not a ceiling. Always re-run audits before upgrading.
 

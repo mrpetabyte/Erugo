@@ -41,8 +41,8 @@ Verification required before finishing:
 
 ## 2. Last Merged Upstream Baseline & Git Strategy
 
-- **Last merged upstream release:** `v0.5.0` (`4d8d425`)
-- **Two-parent merge commit:** `834a16d` (`chore(merge): merge upstream Erugo v0.5.0`)
+- **Last merged upstream release:** `v0.5.1` (`7690642`)
+- **Two-parent merge commit:** `2685666` (`chore(merge): merge upstream Erugo v0.5.1`)
 - **Remotes:**
   - `origin`: your fork (`mrpetabyte/Erugo.git`)
   - `source`: upstream (`https://github.com/ErugoOSS/Erugo.git`)
@@ -133,8 +133,8 @@ Even if few new fork changes are added going forward, these areas diverge intent
 ### Docker, Caddy & Repo Hygiene
 - **Key paths:** `docker/alpine/Dockerfile`, `docker/dev/Dockerfile`, `docker/alpine/Caddyfile`, `docker-compose.yml`, `.gitignore`, `.github/workflows/`
 - **Invariants to preserve:**
-  - Keep `TARGETARCH` fallback and Node 22 build stage in Dockerfiles.
-  - Keep `X-Frame-Options` omitted and `/files/*` gzip exclusion in `docker/alpine/Caddyfile`.
+  - Keep `TARGETARCH` fallback, Node 22 build stage, `imagemagick-policy.xml`, PHP `>= 8.4.29` (`8.4.28` temporary arm64 floor) check, and read-only `root:erugo` webroot (writable `bootstrap/cache`) in Dockerfiles.
+  - Keep `X-Frame-Options "SAMEORIGIN"`, `/files/*` gzip exclusion, `/files/*` single-hex-segment guard (`^/files/[0-9a-fA-F]*/?$`) proxied to `127.0.0.1:8080` without raw `header_up X-Forwarded-*` overrides (so Caddy honors `trusted_proxies`), and `@uploaded_php` 404 block in `Caddyfile`.
   - Keep `VITE_DEV_HOST: '${VITE_DEV_HOST:-localhost}'` in `docker-compose.yml`.
   - Keep `docker-compose-prod.yml` deleted and gitignored.
   - Review any newly added or changed files in `.github/workflows/` (upstream added `tests.yml`, `release.yml`, `discord-release.yml` in `v0.5.0`).
