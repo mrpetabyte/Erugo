@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Mail\shareCreatedMail;
+use App\Models\Share;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -43,7 +45,7 @@ class EmailTemplateSandboxTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['passwordResetMail', 'accountCreatedMail', 'emailVerificationMail', 'shareDownloadedMail'] as $id) {
+        foreach (['passwordResetMail', 'accountCreatedMail', 'emailVerificationMail', 'shareDownloadedMail', 'shareCreatedMail'] as $id) {
             File::delete(storage_path("templates/emails/{$id}.twig"));
         }
         if (!$this->hadTemplatesDir) {
@@ -128,5 +130,38 @@ class EmailTemplateSandboxTest extends TestCase
         $html = $this->render();
 
         $this->assertStringContainsString('reset-token', $html);
+    }
+
+    public function test_share_created_template_renders_user_is_guest_under_sandbox(): void
+    {
+        File::ensureDirectoryExists(storage_path('templates/emails'));
+        File::copy(
+            resource_path('views/emails/shareCreatedMail.twig'),
+            storage_path('templates/emails/shareCreatedMail.twig')
+        );
+
+        $share = Share::create([
+            'user_id' => $this->admin->id,
+            'name' => 'Quarterly Report',
+            'path' => 'shares/quarterly-report',
+            'long_id' => 'quarterly-report',
+            'size' => 123,
+            'file_count' => 2,
+            'expires_at' => now()->addDays(7),
+        ]);
+
+        $regularHtml = (new shareCreatedMail($this->admin->fresh(), $share, ['name' => 'Alice Example', 'email' => 'alice@example.com']))->render();
+        $this->assertStringContainsString('You have files to download', $regularHtml);
+        $this->assertStringContainsString('Admin shared 0 files with you.', $regularHtml);
+
+        $guest = User::createAccount([
+            'name' => 'Guest Uploader',
+            'email' => 'guest@example.com',
+            'password' => 'password',
+        ], ['active' => true, 'is_guest' => true]);
+
+        $guestHtml = (new shareCreatedMail($guest->fresh(), $share, ['name' => 'Bob Example', 'email' => 'bob@example.com']))->render();
+        $this->assertStringContainsString('Quarterly Report', $guestHtml);
+        $this->assertStringContainsString('Someone uploaded 0 files using your reverse share invite.', $guestHtml);
     }
 }

@@ -36,7 +36,7 @@ class EmailTemplateSandbox implements SourcePolicyInterface
      * these: a model also holds things like password hashes.
      */
     public const PROPERTIES = [
-        \App\Models\User::class => ['id', 'name', 'first_name', 'email'],
+        \App\Models\User::class => ['id', 'name', 'first_name', 'email', 'is_guest'],
         \App\Models\Share::class => [
             'id', 'name', 'long_id', 'description', 'download_count', 'download_limit',
             'file_count', 'size', 'expires_at', 'created_at', 'user',
