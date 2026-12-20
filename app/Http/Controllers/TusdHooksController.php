@@ -133,11 +133,17 @@ class TusdHooksController extends Controller
             // this user's before letting the final upload go ahead.
             $partialIds = [];
             if (!empty($upload['IsFinal'])) {
+                $rawPartialIds = $upload['PartialUploads'] ?? null;
                 $partialIds = $this->partialUploadIds($upload);
-                if (!$this->partialUploadsBelongTo($user->id, $partialIds)) {
-                    Log::warning('tusd pre-create: Final upload refers to partial uploads the user does not own', [
+                if (
+                    !is_array($rawPartialIds)
+                    || empty($rawPartialIds)
+                    || count($partialIds) !== count($rawPartialIds)
+                    || !$this->partialUploadsBelongTo($user->id, $partialIds)
+                ) {
+                    Log::warning('tusd pre-create: Final upload refers to invalid or unowned partial uploads', [
                         'user_id' => $user->id,
-                        'partial_uploads' => $upload['PartialUploads'] ?? null
+                        'partial_uploads' => $rawPartialIds
                     ]);
                     return $this->rejectUpload(403, 'Forbidden');
                 }
@@ -455,6 +461,11 @@ class TusdHooksController extends Controller
     private const MAX_BUNDLE_FILES = 10000;
 
     /**
+     * Largest __erugo_manifest__.json a bundle may contain (10 MiB).
+     */
+    private const MAX_BUNDLE_MANIFEST_BYTES = 10485760;
+
+    /**
      * The zip entries to unpack: the files the manifest lists that are really
      * in the zip. Null if, unpacked, they would hold more files than
      * MAX_BUNDLE_FILES or be bigger than the upload size limit.
@@ -471,8 +482,12 @@ class TusdHooksController extends Controller
         $total = 0;
 
         foreach ($manifestFiles as $fileInfo) {
+            if (!is_array($fileInfo)) {
+                continue;
+            }
+
             $safePath = $this->sanitizeBundlePath((string) ($fileInfo['path'] ?? ''));
-            if ($safePath === null) {
+            if ($safePath === null || str_ends_with($safePath, '/')) {
                 continue;
             }
 
@@ -493,23 +508,130 @@ class TusdHooksController extends Controller
     }
 
     /**
+     * Remove temporary files and extraction directory after a failed bundle.
+     */
+    private function cleanupFailedBundle(string $bundlePath, string $extractDir): void
+    {
+        if (is_dir($extractDir)) {
+            \Illuminate\Support\Facades\File::deleteDirectory($extractDir);
+        }
+        if (file_exists($bundlePath)) {
+            @unlink($bundlePath);
+        }
+        $infoPath = $bundlePath . '.info';
+        if (file_exists($infoPath)) {
+            @unlink($infoPath);
+        }
+    }
+
+    /**
+     * Stream-extract validated bundle entries while skipping symlinks and
+     * enforcing the cumulative byte limit on actual decompressed output.
+     */
+    private function extractBundleEntries(\ZipArchive $zip, array $entries, string $extractDir, ?int $maxUploadSize): bool
+    {
+        if (!is_dir($extractDir) && !mkdir($extractDir, 0755, true) && !is_dir($extractDir)) {
+            return false;
+        }
+
+        $resolvedExtractDir = realpath($extractDir);
+        if ($resolvedExtractDir === false) {
+            return false;
+        }
+
+        $extractedBytes = 0;
+
+        foreach ($entries as $entry) {
+            if (str_ends_with($entry, '/')) {
+                continue;
+            }
+
+            $opsys = 0;
+            $attr = 0;
+            if (
+                $zip->getExternalAttributesName($entry, $opsys, $attr)
+                && $opsys === \ZipArchive::OPSYS_UNIX
+                && ((($attr >> 16) & 0170000) === 0120000)
+            ) {
+                Log::warning('tusd post-finish: Skipping symlink entry in bundle', [
+                    'entry' => $entry,
+                ]);
+                continue;
+            }
+
+            $targetPath = $extractDir . '/' . $entry;
+            $parentDir = dirname($targetPath);
+            if (!is_dir($parentDir) && !mkdir($parentDir, 0755, true) && !is_dir($parentDir)) {
+                return false;
+            }
+
+            $resolvedParent = realpath($parentDir);
+            if (
+                $resolvedParent === false
+                || ($resolvedParent !== $resolvedExtractDir && !str_starts_with($resolvedParent, $resolvedExtractDir . DIRECTORY_SEPARATOR))
+            ) {
+                Log::warning('tusd post-finish: Skipping bundle entry escaping extraction directory', [
+                    'entry' => $entry,
+                ]);
+                continue;
+            }
+
+            $in = $zip->getStream($entry);
+            if (!is_resource($in)) {
+                return false;
+            }
+
+            $out = @fopen($targetPath, 'wb');
+            if (!is_resource($out)) {
+                fclose($in);
+                return false;
+            }
+
+            while (!feof($in)) {
+                $chunk = fread($in, 65536);
+                if ($chunk === false) {
+                    fclose($in);
+                    fclose($out);
+                    return false;
+                }
+                if ($chunk === '') {
+                    continue;
+                }
+
+                $extractedBytes += strlen($chunk);
+                if ($maxUploadSize && $extractedBytes > $maxUploadSize) {
+                    fclose($in);
+                    fclose($out);
+                    return false;
+                }
+
+                if (fwrite($out, $chunk) === false) {
+                    fclose($in);
+                    fclose($out);
+                    return false;
+                }
+            }
+
+            fclose($in);
+            fclose($out);
+        }
+
+        return true;
+    }
+
+    /**
      * Handle a bundle upload - extract the zip and create File records for each file
      */
     protected function handleBundleUpload(string $uploadId, UploadSession $session, array $metadata)
     {
-        try {
-            $bundlePath = storage_path('app/uploads/' . $uploadId);
-            $extractDir = storage_path('app/' . UploadSession::bundleExtractPath($uploadId));
+        $bundlePath = storage_path('app/uploads/' . $uploadId);
+        $extractDir = storage_path('app/' . UploadSession::bundleExtractPath($uploadId));
 
+        try {
             Log::info('tusd post-finish: Processing bundle upload', [
                 'upload_id' => $uploadId,
                 'bundle_path' => $bundlePath
             ]);
-
-            // Create extraction directory
-            if (!file_exists($extractDir)) {
-                mkdir($extractDir, 0755, true);
-            }
 
             // Open and extract the zip
             $zip = new \ZipArchive();
@@ -520,29 +642,45 @@ class TusdHooksController extends Controller
                     'upload_id' => $uploadId,
                     'error_code' => $result
                 ]);
+                $this->cleanupFailedBundle($bundlePath, $extractDir);
                 $session->status = 'failed';
                 $session->save();
                 return response()->json(['ok' => true]);
             }
 
-            // Read the manifest
-            $manifestContent = $zip->getFromName('__erugo_manifest__.json');
-            if (!$manifestContent) {
-                Log::error('tusd post-finish: Bundle manifest not found', [
+            // Guard against oversized/missing manifest before loading it into memory
+            $manifestStat = $zip->statName('__erugo_manifest__.json');
+            if ($manifestStat === false || (int) $manifestStat['size'] > self::MAX_BUNDLE_MANIFEST_BYTES) {
+                Log::error('tusd post-finish: Bundle manifest missing or too large', [
+                    'upload_id' => $uploadId,
+                    'manifest_size' => $manifestStat === false ? null : (int) $manifestStat['size'],
+                ]);
+                $zip->close();
+                $this->cleanupFailedBundle($bundlePath, $extractDir);
+                $session->status = 'failed';
+                $session->save();
+                return response()->json(['ok' => true]);
+            }
+
+            $manifestContent = $zip->getFromName('__erugo_manifest__.json', self::MAX_BUNDLE_MANIFEST_BYTES + 1);
+            if ($manifestContent === false || strlen($manifestContent) > self::MAX_BUNDLE_MANIFEST_BYTES) {
+                Log::error('tusd post-finish: Bundle manifest missing or exceeds byte limit', [
                     'upload_id' => $uploadId
                 ]);
                 $zip->close();
+                $this->cleanupFailedBundle($bundlePath, $extractDir);
                 $session->status = 'failed';
                 $session->save();
                 return response()->json(['ok' => true]);
             }
 
             $manifest = json_decode($manifestContent, true);
-            if (!$manifest || !isset($manifest['files'])) {
+            if (!is_array($manifest) || !isset($manifest['files']) || !is_array($manifest['files'])) {
                 Log::error('tusd post-finish: Invalid bundle manifest', [
                     'upload_id' => $uploadId
                 ]);
                 $zip->close();
+                $this->cleanupFailedBundle($bundlePath, $extractDir);
                 $session->status = 'failed';
                 $session->save();
                 return response()->json(['ok' => true]);
@@ -556,24 +694,37 @@ class TusdHooksController extends Controller
                     'upload_id' => $uploadId
                 ]);
                 $zip->close();
+                $this->cleanupFailedBundle($bundlePath, $extractDir);
                 $session->status = 'failed';
                 $session->save();
                 return response()->json(['ok' => true]);
             }
 
+            $maxUploadSize = app(SettingsService::class)->getMaxUploadSize();
             if (!empty($entries)) {
-                $zip->extractTo($extractDir, $entries);
+                $extractedOk = $this->extractBundleEntries($zip, $entries, $extractDir, $maxUploadSize ?: null);
+                if (!$extractedOk) {
+                    Log::warning('tusd post-finish: Bundle extraction failed or exceeded upload size limit', [
+                        'upload_id' => $uploadId
+                    ]);
+                    $zip->close();
+                    $this->cleanupFailedBundle($bundlePath, $extractDir);
+                    $session->status = 'failed';
+                    $session->save();
+                    return response()->json(['ok' => true]);
+                }
+            } elseif (!is_dir($extractDir)) {
+                mkdir($extractDir, 0755, true);
             }
             $zip->close();
 
             // The sizes checked above come from the zip's own directory, which
             // the uploader wrote. Check what actually landed on disk as well.
-            $maxUploadSize = app(SettingsService::class)->getMaxUploadSize();
             if ($maxUploadSize && $this->directorySize($extractDir) > $maxUploadSize) {
                 Log::warning('tusd post-finish: Bundle refused, unpacked files exceed the upload size limit', [
                     'upload_id' => $uploadId
                 ]);
-                \Illuminate\Support\Facades\File::deleteDirectory($extractDir);
+                $this->cleanupFailedBundle($bundlePath, $extractDir);
                 $session->status = 'failed';
                 $session->save();
                 return response()->json(['ok' => true]);
@@ -587,19 +738,34 @@ class TusdHooksController extends Controller
 
             // Create File records for each file in the manifest
             $fileIds = [];
+            $seenPaths = [];
             foreach ($manifest['files'] as $fileInfo) {
+                if (
+                    !is_array($fileInfo)
+                    || !isset($fileInfo['path'], $fileInfo['originalName'])
+                    || !is_string($fileInfo['path'])
+                    || !is_string($fileInfo['originalName'])
+                ) {
+                    continue;
+                }
+
                 $filePath = $fileInfo['path'];
 
                 // Sanitize the file path to prevent path traversal attacks
                 // Remove ../ sequences and normalize path
                 $safePath = $this->sanitizeBundlePath($filePath);
-                if ($safePath === null) {
+                if ($safePath === null || str_ends_with($safePath, '/')) {
                     Log::warning('tusd post-finish: Skipping file with dangerous path', [
                         'upload_id' => $uploadId,
                         'file_path' => $filePath
                     ]);
                     continue;
                 }
+
+                if (isset($seenPaths[$safePath])) {
+                    continue;
+                }
+                $seenPaths[$safePath] = true;
 
                 $extractedFilePath = $extractDir . '/' . $safePath;
 
@@ -617,7 +783,7 @@ class TusdHooksController extends Controller
                     continue;
                 }
 
-                if (!file_exists($extractedFilePath)) {
+                if (!is_file($extractedFilePath) || is_link($extractedFilePath)) {
                     Log::warning('tusd post-finish: Bundle file not found after extraction', [
                         'upload_id' => $uploadId,
                         'file_path' => $safePath
@@ -674,6 +840,7 @@ class TusdHooksController extends Controller
                 'trace' => $e->getTraceAsString()
             ]);
 
+            $this->cleanupFailedBundle($bundlePath, $extractDir);
             $session->status = 'failed';
             $session->save();
 
@@ -701,6 +868,17 @@ class TusdHooksController extends Controller
             $session = UploadSession::where('upload_id', $uploadId)->first();
 
             if ($session) {
+                if ($session->is_bundle) {
+                    $extractDir = storage_path('app/' . UploadSession::bundleExtractPath($uploadId));
+                    if (is_dir($extractDir)) {
+                        \Illuminate\Support\Facades\File::deleteDirectory($extractDir);
+                    }
+                    $bundleFileIds = $session->getBundleFileIdsArray();
+                    if (!empty($bundleFileIds)) {
+                        File::whereIn('id', $bundleFileIds)->whereNull('share_id')->delete();
+                    }
+                }
+
                 // If a file was created, delete it
                 if ($session->file_id) {
                     $file = File::find($session->file_id);

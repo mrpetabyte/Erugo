@@ -430,4 +430,225 @@ class CriticalSecurityFixesTest extends TestCase
             'user_id' => $recipient->id,
         ]);
     }
+
+    public function test_tusd_final_upload_rejects_mixed_valid_and_invalid_partial_ids(): void
+    {
+        config(['services.tusd.hook_secret' => 'test-hook-key']);
+
+        $user = $this->makeUser('concat-guard@example.com');
+        $token = \PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth::fromUser($user);
+
+        \App\Models\UploadSession::create([
+            'upload_id' => 'aa11',
+            'user_id' => $user->id,
+            'filename' => 'part.bin',
+            'filesize' => 100,
+            'filetype' => 'application/octet-stream',
+            'total_chunks' => 1,
+            'chunks_received' => 0,
+            'status' => 'partial',
+        ]);
+
+        foreach ([['aa11', '../planted'], ['aa11', 'bb22_extracted/evil'], []] as $partials) {
+            $response = $this->postJson('/api/tusd-hooks', [
+                'Type' => 'pre-create',
+                'Event' => [
+                    'Upload' => [
+                        'Size' => 200,
+                        'SizeIsDeferred' => false,
+                        'IsPartial' => false,
+                        'IsFinal' => true,
+                        'PartialUploads' => $partials,
+                        'MetaData' => ['filename' => 'final.bin'],
+                    ],
+                    'HTTPRequest' => [
+                        'Header' => ['Authorization' => ['Bearer ' . $token]],
+                    ],
+                ],
+            ], ['Hook-Secret' => 'test-hook-key']);
+
+            $response->assertOk();
+            $response->assertJsonPath('RejectUpload', true);
+            $response->assertJsonPath('HTTPResponse.StatusCode', 403);
+        }
+    }
+
+    public function test_bundle_upload_rejects_oversized_manifest_and_cleans_up_failed_artifacts(): void
+    {
+        config(['services.tusd.hook_secret' => 'test-hook-key']);
+        Setting::where('key', 'max_share_size')->update(['value' => '1']);
+        Setting::where('key', 'max_share_size_unit')->update(['value' => 'MB']);
+        app(\App\Services\SettingsService::class)->clearCache();
+
+        $user = $this->makeUser('bundle-cleanup@example.com');
+        $dir = storage_path('app/uploads');
+        @mkdir($dir, 0755, true);
+
+        // Case 1: invalid/missing manifest
+        $id1 = bin2hex(random_bytes(16));
+        $zipPath1 = $dir . '/' . $id1;
+        $infoPath1 = $zipPath1 . '.info';
+        $extractDir1 = storage_path('app/' . \App\Models\UploadSession::bundleExtractPath($id1));
+
+        $zip1 = new \ZipArchive();
+        $zip1->open($zipPath1, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip1->addFromString('only.txt', 'hello');
+        $zip1->close();
+        file_put_contents($infoPath1, '{}');
+
+        $session1 = \App\Models\UploadSession::create([
+            'upload_id' => $id1,
+            'user_id' => $user->id,
+            'filename' => 'bad.zip',
+            'filesize' => filesize($zipPath1),
+            'filetype' => 'application/zip',
+            'total_chunks' => 1,
+            'chunks_received' => 0,
+            'status' => 'pending',
+        ]);
+
+        $this->postJson('/api/tusd-hooks', [
+            'Type' => 'post-finish',
+            'Event' => [
+                'Upload' => [
+                    'ID' => $id1,
+                    'Size' => filesize($zipPath1),
+                    'MetaData' => ['filename' => 'bad.zip', 'isBundle' => 'true'],
+                ],
+                'HTTPRequest' => ['Header' => []],
+            ],
+        ], ['Hook-Secret' => 'test-hook-key'])->assertOk();
+
+        $this->assertSame('failed', $session1->fresh()->status);
+        $this->assertFileDoesNotExist($zipPath1);
+        $this->assertFileDoesNotExist($infoPath1);
+        $this->assertDirectoryDoesNotExist($extractDir1);
+
+        // Case 2: bundle exceeding upload size limit
+        $id2 = bin2hex(random_bytes(16));
+        $zipPath2 = $dir . '/' . $id2;
+        $infoPath2 = $zipPath2 . '.info';
+        $extractDir2 = storage_path('app/' . \App\Models\UploadSession::bundleExtractPath($id2));
+
+        $zip2 = new \ZipArchive();
+        $zip2->open($zipPath2, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip2->addFromString('__erugo_manifest__.json', json_encode([
+            'files' => [['path' => 'big.bin', 'originalName' => 'big.bin', 'size' => 10, 'type' => 'application/octet-stream']],
+        ]));
+        $zip2->addFromString('big.bin', str_repeat("\0", 2 * 1024 * 1024));
+        $zip2->close();
+        file_put_contents($infoPath2, '{}');
+
+        $session2 = \App\Models\UploadSession::create([
+            'upload_id' => $id2,
+            'user_id' => $user->id,
+            'filename' => 'big.zip',
+            'filesize' => filesize($zipPath2),
+            'filetype' => 'application/zip',
+            'total_chunks' => 1,
+            'chunks_received' => 0,
+            'status' => 'pending',
+        ]);
+
+        $this->postJson('/api/tusd-hooks', [
+            'Type' => 'post-finish',
+            'Event' => [
+                'Upload' => [
+                    'ID' => $id2,
+                    'Size' => filesize($zipPath2),
+                    'MetaData' => ['filename' => 'big.zip', 'isBundle' => 'true'],
+                ],
+                'HTTPRequest' => ['Header' => []],
+            ],
+        ], ['Hook-Secret' => 'test-hook-key'])->assertOk();
+
+        $this->assertSame('failed', $session2->fresh()->status);
+        $this->assertFileDoesNotExist($zipPath2);
+        $this->assertFileDoesNotExist($infoPath2);
+        $this->assertDirectoryDoesNotExist($extractDir2);
+    }
+
+    public function test_bundle_upload_skips_symlink_entries_and_deduplicates_manifest_paths(): void
+    {
+        config(['services.tusd.hook_secret' => 'test-hook-key']);
+        Setting::where('key', 'max_share_size')->update(['value' => '10']);
+        Setting::where('key', 'max_share_size_unit')->update(['value' => 'MB']);
+        app(\App\Services\SettingsService::class)->clearCache();
+
+        $user = $this->makeUser('bundle-symlink@example.com');
+        $uploadId = bin2hex(random_bytes(16));
+        $zipPath = storage_path('app/uploads/' . $uploadId);
+        $extractDir = storage_path('app/' . \App\Models\UploadSession::bundleExtractPath($uploadId));
+        @mkdir(dirname($zipPath), 0755, true);
+
+        try {
+            $zip = new \ZipArchive();
+            $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+            $zip->addFromString('__erugo_manifest__.json', json_encode([
+                'files' => [
+                    ['path' => 'notes.txt', 'originalName' => 'notes.txt', 'size' => 5, 'type' => 'text/plain'],
+                    ['path' => 'notes.txt', 'originalName' => 'notes.txt', 'size' => 5, 'type' => 'text/plain'],
+                    ['path' => 'link.txt', 'originalName' => 'link.txt', 'size' => 11, 'type' => 'text/plain'],
+                ],
+            ]));
+            $zip->addFromString('notes.txt', 'hello');
+            $zip->addFromString('link.txt', '/etc/passwd');
+            $zip->setExternalAttributesName('link.txt', \ZipArchive::OPSYS_UNIX, 0120777 << 16);
+            $zip->close();
+
+            $session = \App\Models\UploadSession::create([
+                'upload_id' => $uploadId,
+                'user_id' => $user->id,
+                'filename' => 'bundle.zip',
+                'filesize' => filesize($zipPath),
+                'filetype' => 'application/zip',
+                'total_chunks' => 1,
+                'chunks_received' => 0,
+                'status' => 'pending',
+            ]);
+
+            $this->postJson('/api/tusd-hooks', [
+                'Type' => 'post-finish',
+                'Event' => [
+                    'Upload' => [
+                        'ID' => $uploadId,
+                        'Size' => filesize($zipPath),
+                        'MetaData' => ['filename' => 'bundle.zip', 'isBundle' => 'true'],
+                    ],
+                    'HTTPRequest' => ['Header' => []],
+                ],
+            ], ['Hook-Secret' => 'test-hook-key'])->assertOk();
+
+            $this->assertSame('complete', $session->fresh()->status);
+            $this->assertSame(1, \App\Models\File::count());
+            $this->assertSame('notes.txt', \App\Models\File::sole()->original_name);
+            $this->assertFileExists($extractDir . '/notes.txt');
+            $this->assertFileDoesNotExist($extractDir . '/link.txt');
+        } finally {
+            @unlink($zipPath);
+            @unlink($zipPath . '.info');
+            \Illuminate\Support\Facades\File::deleteDirectory($extractDir);
+        }
+    }
+
+    public function test_upload_id_validation_guards_bundle_path_and_verify_endpoints(): void
+    {
+        $user = $this->makeUser('verify-id@example.com');
+
+        $threw = false;
+        try {
+            \App\Models\UploadSession::bundleExtractPath('../bad');
+        } catch (\InvalidArgumentException $e) {
+            $threw = true;
+        }
+        $this->assertTrue($threw, 'Expected InvalidArgumentException for non-hex upload ID');
+
+        $this->fresh()->actingAs($user, 'api')
+            ->getJson('/api/uploads/verify/bad_id')
+            ->assertNotFound();
+
+        $this->fresh()->actingAs($user, 'api')
+            ->getJson('/api/app/v1/uploads/verify/bad_id')
+            ->assertNotFound();
+    }
 }

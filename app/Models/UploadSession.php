@@ -47,6 +47,10 @@ class UploadSession extends Model
      */
     public static function bundleExtractPath(string $uploadId): string
     {
+        if (!preg_match('/^[a-f0-9]+$/i', $uploadId)) {
+            throw new \InvalidArgumentException('Invalid upload ID');
+        }
+
         return 'bundles/' . $uploadId . '_extracted';
     }
 

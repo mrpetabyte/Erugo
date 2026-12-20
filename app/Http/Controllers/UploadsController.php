@@ -36,6 +36,13 @@ class UploadsController extends Controller
       ], 401);
     }
 
+    if (!preg_match('/^[a-f0-9]+$/i', $uploadId)) {
+      return response()->json([
+        'status' => 'error',
+        'message' => 'Upload session not found'
+      ], 404);
+    }
+
     // Check if the upload session exists and belongs to this user.
     // Parallel uploads are resumed from their partial uploads.
     $session = UploadSession::where('upload_id', $uploadId)

@@ -39,6 +39,14 @@ class AppUploadsController extends Controller
             ], 401);
         }
 
+        if (!preg_match('/^[a-f0-9]+$/i', $uploadId)) {
+            return response()->json([
+                'status' => 'error',
+                'code' => 'UPLOAD_SESSION_NOT_FOUND',
+                'message' => 'Upload session not found'
+            ], 404);
+        }
+
         // Check if the upload session exists and belongs to this user
         $session = UploadSession::where('upload_id', $uploadId)
             ->where('user_id', $user->id)
