@@ -2,11 +2,28 @@
 
 namespace Tests\Feature;
 
+use App\Mail\accountCreatedMail;
+use App\Mail\emailVerificationMail;
+use App\Mail\liveshareInviteMail;
+use App\Mail\passwordResetMail;
+use App\Mail\reverseShareInviteMail;
+use App\Mail\shareCreatedMail;
+use App\Mail\shareDeletedWarningMail;
+use App\Mail\shareDeletionWarningMail;
+use App\Mail\shareDownloadedMail;
+use App\Mail\shareExpiredWarningMail;
+use App\Mail\shareExpiryWarningMail;
+use App\Models\Liveshare;
+use App\Models\LiveshareInvite;
+use App\Models\ReverseShareInvite;
+use App\Models\Share;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 /**
@@ -43,9 +60,7 @@ class EmailTemplateSandboxTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['passwordResetMail', 'accountCreatedMail', 'emailVerificationMail', 'shareDownloadedMail'] as $id) {
-            File::delete(storage_path("templates/emails/{$id}.twig"));
-        }
+        File::delete(File::glob(storage_path('templates/emails/*.twig')));
         if (!$this->hadTemplatesDir) {
             File::deleteDirectory(storage_path('templates'));
         }
@@ -128,5 +143,118 @@ class EmailTemplateSandboxTest extends TestCase
         $html = $this->render();
 
         $this->assertStringContainsString('reset-token', $html);
+    }
+
+    public function test_share_created_template_renders_user_is_guest_under_sandbox(): void
+    {
+        File::ensureDirectoryExists(storage_path('templates/emails'));
+        File::copy(
+            resource_path('views/emails/shareCreatedMail.twig'),
+            storage_path('templates/emails/shareCreatedMail.twig')
+        );
+
+        $share = Share::create([
+            'user_id' => $this->admin->id,
+            'name' => 'Quarterly Report',
+            'path' => 'shares/quarterly-report',
+            'long_id' => 'quarterly-report',
+            'size' => 123,
+            'file_count' => 2,
+            'expires_at' => now()->addDays(7),
+        ]);
+
+        $regularHtml = (new shareCreatedMail($this->admin->fresh(), $share, ['name' => 'Alice Example', 'email' => 'alice@example.com']))->render();
+        $this->assertStringContainsString('You have files to download', $regularHtml);
+        $this->assertStringContainsString('Admin shared 0 files with you.', $regularHtml);
+
+        $guest = User::createAccount([
+            'name' => 'Guest Uploader',
+            'email' => 'guest@example.com',
+            'password' => 'password',
+        ], ['active' => true, 'is_guest' => true]);
+
+        $guestHtml = (new shareCreatedMail($guest->fresh(), $share, ['name' => 'Bob Example', 'email' => 'bob@example.com']))->render();
+        $this->assertStringContainsString('Quarterly Report', $guestHtml);
+        $this->assertStringContainsString('Someone uploaded 0 files using your reverse share invite.', $guestHtml);
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_all_builtin_templates_render_under_sandbox_including_null_attributes(): void
+    {
+        File::ensureDirectoryExists(storage_path('templates/emails'));
+        foreach (File::glob(resource_path('views/emails/*.twig')) as $src) {
+            $base = basename($src);
+            if ($base === 'layout.twig') {
+                continue;
+            }
+            File::copy($src, storage_path("templates/emails/{$base}"));
+        }
+
+        // Keep $share unrefreshed so nullable/defaulted attributes like download_count are unset.
+        $share = Share::create([
+            'user_id' => $this->admin->id,
+            'name' => 'Sandbox Audit Share',
+            'path' => 'shares/sandbox-audit',
+            'long_id' => 'sandbox-audit',
+            'size' => 100,
+            'file_count' => 1,
+            'expires_at' => now()->addDays(7),
+        ]);
+        $share->setRelation('user', $this->admin);
+
+        $reverseInvite = new ReverseShareInvite([
+            'message' => null,
+            'recipient_name' => 'Guest User',
+            'recipient_email' => 'guest@example.com',
+            'expires_at' => now()->addDays(7),
+        ]);
+        $reverseInvite->setRelation('user', $this->admin);
+
+        $liveshare = new Liveshare(['name' => 'Test Liveshare']);
+        $liveshareInvite = new LiveshareInvite([
+            'email' => 'guest@example.com',
+            'role' => 'editor',
+            'expires_at' => now()->addDays(7),
+        ]);
+        $liveshareInvite->setRelation('liveshare', $liveshare);
+
+        $mailables = [
+            'accountCreatedMail' => new accountCreatedMail('tok', $this->admin),
+            'emailVerificationMail' => new emailVerificationMail('123456', $this->admin),
+            'liveshareInviteMail' => new liveshareInviteMail($liveshareInvite, $this->admin, 'https://example.com/invite/123'),
+            'passwordResetMail' => new passwordResetMail('tok', $this->admin),
+            'reverseShareInviteMail' => new reverseShareInviteMail($this->admin, $reverseInvite, 'CODE123'),
+            'shareCreatedMail' => new shareCreatedMail($this->admin, $share, ['name' => 'Dest', 'email' => 'd@e.com']),
+            'shareDeletedWarningMail' => new shareDeletedWarningMail($share),
+            'shareDeletionWarningMail' => new shareDeletionWarningMail($share),
+            'shareDownloadedMail' => new shareDownloadedMail($share),
+            'shareExpiredWarningMail' => new shareExpiredWarningMail($share),
+            'shareExpiryWarningMail' => new shareExpiryWarningMail($share),
+        ];
+
+        foreach ($mailables as $name => $mailable) {
+            $html = $mailable->render();
+            $this->assertNotEmpty($html, "Template {$name} rendered empty HTML");
+        }
+
+        // Real methods on Eloquent models must remain blocked even when a property shares the name.
+        foreach (['{{ user.delete() }}', '{{ share.delete() }}', '{{ share.user() }}'] as $idx => $expr) {
+            $id = "methodBlockTest{$idx}";
+            $template = "{% extends 'emails/layout' %}{% block content %}{$expr}{% endblock %}";
+            File::put(storage_path("templates/emails/{$id}.twig"), $template);
+
+            try {
+                view("emails.{$id}", [
+                    'user' => $this->admin,
+                    'share' => $share,
+                    'settings' => ['application_url' => 'https://erugo.example', 'application_name' => 'Erugo'],
+                ])->render();
+                $this->fail("Expected sandbox to block {$expr}");
+            } catch (\Throwable $e) {
+                $this->assertNotNull($this->admin->fresh(), "Model was deleted by {$expr}");
+                $this->assertNotNull($share->fresh(), "Share was deleted by {$expr}");
+            }
+        }
     }
 }

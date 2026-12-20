@@ -21,19 +21,22 @@ class EmailConfigService
   {
     $settings = $this->settings;
 
-    // Laravel's SMTP transport expects null for no encryption, not an empty string
-    $encryption = $settings['encryption'];
-    if ($encryption === '' || $encryption === null) {
-      $encryption = null;
-    }
+    $encryption = strtolower(trim((string) ($settings['encryption'] ?? '')));
+    $port = ($settings['port'] === '' || $settings['port'] === null) ? null : (int) $settings['port'];
+    $host = (string) ($settings['host'] ?? '');
 
+    // Laravel 13's MailManager::createSmtpTransport() uses DSN 'scheme' rather than 'encryption'.
     $config = [
       'transport' => 'smtp',
-      'host' => $settings['host'],
-      'port' => $settings['port'],
-      'encryption' => $encryption,
+      'scheme' => $encryption === 'ssl' ? 'smtps' : 'smtp',
+      'host' => $host,
+      'port' => $port,
       'timeout' => null,
     ];
+
+    if ($encryption === 'none' || $encryption === '') {
+      $config['auto_tls'] = false;
+    }
 
     // Only add authentication credentials if they are actually provided
     // This allows SMTP relays that don't require authentication to work

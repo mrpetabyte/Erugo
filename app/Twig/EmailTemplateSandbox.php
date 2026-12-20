@@ -2,8 +2,12 @@
 
 namespace App\Twig;
 
+use Illuminate\Database\Eloquent\Model;
 use Twig\Extension\SandboxExtension;
+use Twig\Sandbox\SecurityNotAllowedMethodError;
+use Twig\Sandbox\SecurityNotAllowedPropertyError;
 use Twig\Sandbox\SecurityPolicy;
+use Twig\Sandbox\SecurityPolicyInterface;
 use Twig\Sandbox\SourcePolicyInterface;
 use Twig\Source;
 
@@ -36,7 +40,7 @@ class EmailTemplateSandbox implements SourcePolicyInterface
      * these: a model also holds things like password hashes.
      */
     public const PROPERTIES = [
-        \App\Models\User::class => ['id', 'name', 'first_name', 'email'],
+        \App\Models\User::class => ['id', 'name', 'first_name', 'email', 'is_guest'],
         \App\Models\Share::class => [
             'id', 'name', 'long_id', 'description', 'download_count', 'download_limit',
             'file_count', 'size', 'expires_at', 'created_at', 'user',
@@ -60,11 +64,49 @@ class EmailTemplateSandbox implements SourcePolicyInterface
      */
     public static function make(): SandboxExtension
     {
-        return new SandboxExtension(
-            new SecurityPolicy(self::TAGS, self::FILTERS, self::METHODS, self::PROPERTIES, self::FUNCTIONS),
-            false,
-            new self()
-        );
+        $inner = new SecurityPolicy(self::TAGS, self::FILTERS, self::METHODS, self::PROPERTIES, self::FUNCTIONS);
+
+        // When an allowed Eloquent attribute is null or unset, isset($model->$prop)
+        // returns false and Twig's CoreExtension::getAttribute() falls back to
+        // __call($prop), triggering checkMethodAllowed() instead of returning null.
+        // Permit that fallback only for non-existent methods whose name is already
+        // allowlisted as a property on the model.
+        $policy = new class($inner) implements SecurityPolicyInterface {
+            public function __construct(private SecurityPolicy $inner)
+            {
+            }
+
+            public function checkSecurity($tags, $filters, $functions, array $tests = []): void
+            {
+                $this->inner->checkSecurity($tags, $filters, $functions, $tests);
+            }
+
+            public function checkMethodAllowed($obj, $method): void
+            {
+                try {
+                    $this->inner->checkMethodAllowed($obj, $method);
+                } catch (SecurityNotAllowedMethodError $e) {
+                    if ($obj instanceof Model && !method_exists($obj, $method)) {
+                        try {
+                            $this->inner->checkPropertyAllowed($obj, $method);
+
+                            return;
+                        } catch (SecurityNotAllowedPropertyError) {
+                            // Fall through and rethrow the method error.
+                        }
+                    }
+
+                    throw $e;
+                }
+            }
+
+            public function checkPropertyAllowed($obj, $property): void
+            {
+                $this->inner->checkPropertyAllowed($obj, $property);
+            }
+        };
+
+        return new SandboxExtension($policy, false, new self());
     }
 
     public function enableSandbox(Source $source): bool
