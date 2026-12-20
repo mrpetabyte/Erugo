@@ -39,6 +39,14 @@ class AppUploadsController extends Controller
             ], 401);
         }
 
+        if (!preg_match('/^[a-f0-9]+$/i', $uploadId)) {
+            return response()->json([
+                'status' => 'error',
+                'code' => 'UPLOAD_SESSION_NOT_FOUND',
+                'message' => 'Upload session not found'
+            ], 404);
+        }
+
         // Check if the upload session exists and belongs to this user
         $session = UploadSession::where('upload_id', $uploadId)
             ->where('user_id', $user->id)
@@ -378,7 +386,7 @@ class AppUploadsController extends Controller
         // Clean up upload sessions and bundle extraction directories
         foreach ($sessions as $session) {
             if ($session->is_bundle) {
-                $extractDir = storage_path('app/uploads/' . $session->upload_id . '_extracted');
+                $extractDir = storage_path('app/' . UploadSession::bundleExtractPath($session->upload_id));
                 if (is_dir($extractDir)) {
                     $this->recursiveDelete($extractDir);
                 }

@@ -36,6 +36,13 @@ class UploadsController extends Controller
       ], 401);
     }
 
+    if (!preg_match('/^[a-f0-9]+$/i', $uploadId)) {
+      return response()->json([
+        'status' => 'error',
+        'message' => 'Upload session not found'
+      ], 404);
+    }
+
     // Check if the upload session exists and belongs to this user.
     // Parallel uploads are resumed from their partial uploads.
     $session = UploadSession::where('upload_id', $uploadId)
@@ -285,7 +292,7 @@ class UploadsController extends Controller
       // Determine the original path based on whether this is a bundle file or not
       if ($isBundleUpload) {
         // For bundle files, the path is embedded in temp_path after '_extracted/'
-        // e.g., 'uploads/abc123_extracted/folder/file.txt' -> 'folder/file.txt'
+        // e.g., 'bundles/abc123_extracted/folder/file.txt' -> 'folder/file.txt'
         $tempPathParts = explode('_extracted/', $file->temp_path);
         if (count($tempPathParts) > 1) {
           $bundleFilePath = $tempPathParts[1];
@@ -370,7 +377,7 @@ class UploadsController extends Controller
     foreach ($sessions as $session) {
       if ($session->is_bundle) {
         // Clean up the extraction directory
-        $extractDir = storage_path('app/uploads/' . $session->upload_id . '_extracted');
+        $extractDir = storage_path('app/' . UploadSession::bundleExtractPath($session->upload_id));
         if (is_dir($extractDir)) {
           $this->recursiveDelete($extractDir);
         }
@@ -582,7 +589,7 @@ class UploadsController extends Controller
 
     foreach ($sessions as $session) {
       if ($session->is_bundle) {
-        $extractDir = storage_path('app/uploads/' . $session->upload_id . '_extracted');
+        $extractDir = storage_path('app/' . UploadSession::bundleExtractPath($session->upload_id));
         if (is_dir($extractDir)) $this->recursiveDelete($extractDir);
       }
       $session->delete();

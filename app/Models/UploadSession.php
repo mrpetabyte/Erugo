@@ -38,6 +38,23 @@ class UploadSession extends Model
     ];
 
     /**
+     * Where a bundle upload is unpacked, relative to storage/app.
+     *
+     * This must stay outside storage/app/uploads, which is tusd's upload
+     * folder. tusd treats any <id>.info file in that folder as an upload and
+     * trusts the file path written inside it, so a zip unpacked there could
+     * plant one and have tusd write anywhere on the server.
+     */
+    public static function bundleExtractPath(string $uploadId): string
+    {
+        if (!preg_match('/^[a-f0-9]+$/i', $uploadId)) {
+            throw new \InvalidArgumentException('Invalid upload ID');
+        }
+
+        return 'bundles/' . $uploadId . '_extracted';
+    }
+
+    /**
      * Get the bundle file IDs as an array
      */
     public function getBundleFileIdsArray(): array
