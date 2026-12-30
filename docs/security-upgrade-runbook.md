@@ -49,6 +49,8 @@ Commits created during the review and `v0.5.1` merge (on branch `security_upgrad
 | `8615aac` | Cap cumulative `partial` upload bytes, block `layout.twig` edits, clear `oidc_linking_data` after read & harden external auth linking, harden liveshare invites/filenames, block suffix `Range` bypasses in `DownloadResume`, validate `setDownloadLimit()` `amount`, enforce read-only `root:erugo` webroot + writable `bootstrap/cache`, add `X-Frame-Options "SAMEORIGIN"` to prod Caddyfile, and drop raw `header_up X-Forwarded-*` overrides on `/files/*` |
 | `2685666` | Merge upstream Erugo `v0.5.1` (`7690642`): fix `GHSA-7qj9-p3w3-75fv` RCE (`storage/app/bundles` extraction, Caddy hex upload ID guard + `127.0.0.1:8080`, `tusd -host 127.0.0.1`) and bump Dockerfile PHP floor to `80429` (`80428` arm64) |
 | `5c68042` | Close residual `v0.5.1` gaps: strictly reject mixed/invalid/empty `PartialUploads` in `preCreate()`, cap bundle manifest at 10 MiB, stream-extract bundles with cumulative byte limit & symlink skipping, deduplicate manifest paths, clean up failed bundles and `postTerminate()`, enforce hex upload IDs in `bundleExtractPath()` & verify endpoints, align `docker/dev/Dockerfile` PHP floor |
+| `3c81599` | Fix JWT clock-tick rejection (`+ 300`s leeway on legacy heuristic), extend default web sessions to 30-day refresh cookie / 24-hour access token, add Bearer fallback in `SharesController::checkShareAccess()`, issue fresh refresh cookie on admin self-password update, use `request()->isSecure()` in `ExternalAuthController` |
+| `20f016d` | Revert overly restrictive trusted-user hardening while keeping outsider/RCE/account-takeover fixes: remove cumulative `partial` upload cap, omit `X-Frame-Options` in prod Caddyfile, remove liveshare `email_unconfirmed` block, restore suffix `Range` in `DownloadResume`, allow admins to edit `layout.twig` |
 
 Key versions at that point:
 
@@ -80,7 +82,7 @@ Key versions at that point:
 - Audit and verification state after the review:
   - `composer audit --locked`: **0 advisories** (also verified via OSV batch query)
   - `npm audit --audit-level=low`: **0 vulnerabilities**
-  - PHPUnit (Alpine 3.24, PHP `8.4.29`, hardened `imagemagick-policy.xml`): **791 passed (4232 assertions), 0 failures, 0 warnings**
+  - PHPUnit (Alpine 3.24, PHP `8.4.29`, hardened `imagemagick-policy.xml`): **796 passed (4277 assertions), 0 failures, 0 warnings**
   - `npm run build` + `tests/frontend/static-checks.mjs` + `tests/frontend/translations.mjs`: passed
   - `docker build -f docker/alpine/Dockerfile -t erugo-prod .` + `caddy validate` (prod & dev): succeeded
 

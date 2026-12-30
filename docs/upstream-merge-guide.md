@@ -108,7 +108,9 @@ Even if few new fork changes are added going forward, these areas diverge intent
 - **Key paths:** `app/Providers/AppServiceProvider.php`, `app/Http/Controllers/AuthController.php`, `app/Http/Controllers/SettingsController.php`, `resources/views/app.blade.php`, `resources/js/store.js`, `resources/js/App.vue`, `resources/js/components/auth.vue`
 - **Invariants to preserve:**
   - Tightened named rate limiters in `AppServiceProvider.php` (`auth-login`, `auth-forgot-password`, `auth-resend-verification`, `auth-register`, `auth-verify-email`).
-  - Cookie `Secure` flag uses `request()->isSecure()`.
+  - Cookie `Secure` flag uses `request()->isSecure()` (both `AuthController` and `ExternalAuthController`).
+  - Default web session lifetimes: **30-day** `refresh_token` cookie (`jwt.refresh_token_ttl.web`) and **24-hour** access token (`jwt.ttl = 1440`). Guest reverse-share sessions stay at 48 hours.
+  - `AuthTokens::payloadIsRefreshToken()` legacy fallback includes `+ 300`s leeway for `iat`/`exp` clock ticks.
   - Admin-disabled accounts return generic `401` on login; valid-password unverified accounts keep the `EMAIL_NOT_VERIFIED` redirect.
   - `fetchWithAuth` must never log users out on HTTP `403`.
   - Keep upstream security hardening (`SettingAccess` allowlist, `erugo-jwt` `token_version`, `TUSD_HOOK_SECRET`, `trusted_proxies`, `Haikunator::shareId()`).
@@ -134,7 +136,7 @@ Even if few new fork changes are added going forward, these areas diverge intent
 - **Key paths:** `docker/alpine/Dockerfile`, `docker/dev/Dockerfile`, `docker/alpine/Caddyfile`, `docker-compose.yml`, `.gitignore`, `.github/workflows/`
 - **Invariants to preserve:**
   - Keep `TARGETARCH` fallback, Node 22 build stage, `imagemagick-policy.xml`, PHP `>= 8.4.29` (`8.4.28` temporary arm64 floor) check, and read-only `root:erugo` webroot (writable `bootstrap/cache`) in Dockerfiles.
-  - Keep `X-Frame-Options "SAMEORIGIN"`, `/files/*` gzip exclusion, `/files/*` single-hex-segment guard (`^/files/[0-9a-fA-F]*/?$`) proxied to `127.0.0.1:8080` without raw `header_up X-Forwarded-*` overrides (so Caddy honors `trusted_proxies`), and `@uploaded_php` 404 block in `Caddyfile`.
+  - Keep `X-Frame-Options` omitted in `docker/alpine/Caddyfile`, `/files/*` gzip exclusion, `/files/*` single-hex-segment guard (`^/files/[0-9a-fA-F]*/?$`) proxied to `127.0.0.1:8080` without raw `header_up X-Forwarded-*` overrides (so Caddy honors `trusted_proxies`), and `@uploaded_php` 404 block in `Caddyfile`.
   - Keep `VITE_DEV_HOST: '${VITE_DEV_HOST:-localhost}'` in `docker-compose.yml`.
   - Keep `docker-compose-prod.yml` deleted and gitignored.
   - Review any newly added or changed files in `.github/workflows/` (upstream added `tests.yml`, `release.yml`, `discord-release.yml` in `v0.5.0`).

@@ -2,6 +2,20 @@
 
 > **Translation policy of this fork:** Only **English and German** are actively maintained and offered in the UI. The language selector has been reduced to these two languages, and the other locale files (`fr`, `it`, `nl`, `pt`, `pt-BR`) still exist but are no longer updated when UI strings change.
 
+## Relaxed Session Lifetimes & Trusted-User Hardening (`fix/relax-ux-security-constraints`)
+- **Auth & session UX fixes (`3c81599`)**:
+  - Extended default web session lifetimes to a **30-day** `refresh_token` cookie (matching the mobile app) and **24-hour** access token (`JWT_TTL=1440`); guest reverse-share sessions remain at 48 hours
+  - Added 300s clock-tick leeway to `AuthTokens::payloadIsRefreshToken()` legacy fallback heuristic so a 1s `iat`/`exp` boundary tick can never reject a valid access token (explicit `typ=refresh` and `typ=guest` tokens remain rejected)
+  - Allowed `SharesController::checkShareAccess()` to fall back to `Auth::user()` (Bearer token) when the `refresh_token` cookie is absent or unusable
+  - Issued a fresh `refresh_token` cookie when an admin updates their own password via `PUT /api/users/{id}`, preventing self-lockout
+  - Changed `ExternalAuthController::createAuthCookieAndRedirect()` cookie `Secure` flag from hardcoded `true` to `request()->isSecure()` to match `AuthController`
+- **Reverted overly restrictive trusted-user hardening (`20f016d`)** (all outsider-attack, RCE, account-takeover, ImageMagick/FFmpeg, and `v0.5.1` fixes remain intact):
+  - Removed cumulative `partial` upload byte cap in `TusdHooksController::preCreate()`
+  - Omitted `X-Frame-Options` in `docker/alpine/Caddyfile` again (restoring iframe/dashboard embedding)
+  - Removed `email_unconfirmed` block on liveshare email invites (`LivesharesController` / `AppLivesharesController`)
+  - Restored suffix `Range` (`bytes=-N`) handling in `DownloadResume::rangeStart()`
+  - Allowed admins to edit `layout.twig` again in `EmailTemplatesController::update()`
+
 ## Upstream `v0.5.1` Merge & Security Hardening
 - Merged upstream `ErugoOSS/Erugo` `v0.5.1` (`7690642`, merge commit `2685666`) with a 2-parent merge commit while preserving all fork invariants
 - **Upstream security fixes adopted (`GHSA-7qj9-p3w3-75fv`, CVSS 9.9)**: Bundle extraction moved out of `tusd`'s upload folder into `storage/app/bundles` (`UploadSession::bundleExtractPath()` + two-folder `maintainDb` sweep while keeping fork's `cleanupGuestUsers()`), Caddy `/files/*` restricted to single hex upload IDs (`^/files/[0-9a-fA-F]*/?$`) proxied to `127.0.0.1:8080`, `tusd -host 127.0.0.1`, and PHP `>= 8.4.29` (`8.4.28` temporary arm64 floor) build check in `docker/alpine/Dockerfile`
