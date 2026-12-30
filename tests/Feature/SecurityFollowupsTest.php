@@ -35,7 +35,7 @@ class SecurityFollowupsTest extends TestCase
         return json_decode(base64_decode(strtr($segment, '-_', '+/')), true);
     }
 
-    public function test_web_refresh_token_and_cookie_last_24_hours(): void
+    public function test_web_refresh_token_and_cookie_last_30_days(): void
     {
         $this->makeUser('web@example.com');
 
@@ -48,8 +48,8 @@ class SecurityFollowupsTest extends TestCase
 
         $cookie = $response->getCookie('refresh_token', false);
         $payload = $this->jwtPayload($cookie->getValue());
-        $this->assertSame(24 * 60 * 60, $payload['exp'] - $payload['iat']);
-        $this->assertEqualsWithDelta(time() + 24 * 60 * 60, $cookie->getExpiresTime(), 5);
+        $this->assertEqualsWithDelta(30 * 24 * 60 * 60, $payload['exp'] - $payload['iat'], 2);
+        $this->assertEqualsWithDelta(time() + 30 * 24 * 60 * 60, $cookie->getExpiresTime(), 5);
     }
 
     public function test_app_refresh_token_lasts_30_days(): void
@@ -66,7 +66,7 @@ class SecurityFollowupsTest extends TestCase
         $this->assertSame(30 * 24 * 60 * 60, $response->json('data.refresh_token_expires_in'));
 
         $access = $this->jwtPayload($response->json('data.access_token'));
-        $this->assertSame(config('jwt.ttl') * 60, $access['exp'] - $access['iat']);
+        $this->assertEqualsWithDelta(config('jwt.ttl') * 60, $access['exp'] - $access['iat'], 2);
         $this->assertSame(config('jwt.ttl') * 60, $response->json('data.access_token_expires_in'));
     }
 

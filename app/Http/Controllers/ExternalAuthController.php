@@ -421,7 +421,7 @@ class ExternalAuthController extends Controller
         $refreshToken = AuthTokens::issueRefreshToken($user, $refreshMinutes, true);
 
         // Create HTTP-only secure cookie with refresh token
-        $cookie = cookie('refresh_token', urlencode($refreshToken), $refreshMinutes, null, null, true, true);
+        $cookie = cookie('refresh_token', urlencode($refreshToken), $refreshMinutes, null, null, request()->isSecure(), true);
 
         // Redirect to home with the cookie
         return redirect('/')->withCookie($cookie);

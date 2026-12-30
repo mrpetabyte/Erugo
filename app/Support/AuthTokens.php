@@ -60,7 +60,7 @@ class AuthTokens
 
         $lifetime = (int) self::claim($payload, 'exp') - (int) self::claim($payload, 'iat');
 
-        return $lifetime > (int) config('jwt.ttl') * 60;
+        return $lifetime > (int) config('jwt.ttl') * 60 + 300;
     }
 
     /**

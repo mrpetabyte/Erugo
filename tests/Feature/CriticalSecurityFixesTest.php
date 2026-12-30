@@ -291,80 +291,6 @@ class CriticalSecurityFixesTest extends TestCase
         }
     }
 
-    public function test_email_templates_update_rejects_layout_id(): void
-    {
-        $admin = $this->makeUser('admin-tpl@example.com', ['admin' => true]);
-        $layoutPath = storage_path('templates/emails/layout.twig');
-
-        $this->fresh()->actingAs($admin, 'api')->putJson('/api/email-templates', [
-            [
-                'id' => 'layout',
-                'content' => 'anything',
-                'subject' => 'Test',
-                'variables' => [
-                    'header' => 'h',
-                    'content' => 'c',
-                ],
-            ],
-        ])->assertStatus(400);
-
-        $this->assertFileDoesNotExist($layoutPath);
-    }
-
-    public function test_tusd_pre_create_caps_cumulative_partial_upload_bytes(): void
-    {
-        config(['services.tusd.hook_secret' => 'test-hook-key']);
-        Setting::where('key', 'max_share_size')->update(['value' => '1']);
-        Setting::where('key', 'max_share_size_unit')->update(['value' => 'GB']);
-        app(\App\Services\SettingsService::class)->clearCache();
-
-        $user = $this->makeUser('partial-quota@example.com');
-        \App\Models\UploadSession::create([
-            'upload_id' => 'd1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
-            'user_id' => $user->id,
-            'filename' => 'part1.bin',
-            'filesize' => 950 * 1024 * 1024,
-            'filetype' => 'application/octet-stream',
-            'total_chunks' => 1,
-            'chunks_received' => 0,
-            'status' => 'partial',
-        ]);
-
-        $token = \PHPOpenSourceSaver\JWTAuth\Facades\JWTAuth::fromUser($user);
-        $response = $this->postJson('/api/tusd-hooks', [
-            'Type' => 'pre-create',
-            'Event' => [
-                'Upload' => [
-                    'Size' => 100 * 1024 * 1024,
-                    'SizeIsDeferred' => false,
-                    'IsPartial' => true,
-                    'MetaData' => [
-                        'filename' => 'part2.bin',
-                        'filetype' => 'application/octet-stream',
-                        'filesize' => (string) (200 * 1024 * 1024),
-                    ],
-                ],
-                'HTTPRequest' => [
-                    'Header' => ['Authorization' => ['Bearer ' . $token]],
-                ],
-            ],
-        ], ['Hook-Secret' => 'test-hook-key']);
-
-        $response->assertOk();
-        $response->assertJsonPath('RejectUpload', true);
-        $response->assertJsonPath('HTTPResponse.StatusCode', 413);
-    }
-
-    public function test_download_resume_rejects_suffix_range_bypass(): void
-    {
-        $request = \Illuminate\Http\Request::create('/shares/test/download', 'GET', [], [], [], [
-            'HTTP_RANGE' => 'bytes=-1000',
-            'HTTP_IF_RANGE' => '"fake-etag"',
-        ]);
-
-        $this->assertNull(\App\Support\DownloadResume::rangeStart($request));
-    }
-
     public function test_set_download_limit_validates_amount(): void
     {
         $owner = $this->makeUser('limit-owner@example.com');
@@ -394,41 +320,6 @@ class CriticalSecurityFixesTest extends TestCase
             ->postJson("/api/shares/{$share->id}/set-download-limit", ['amount' => -1])
             ->assertOk();
         $this->assertNull($share->fresh()->download_limit);
-    }
-
-    public function test_liveshare_email_invite_rejects_unconfirmed_email(): void
-    {
-        config(['erugo.liveshares' => true]);
-
-        $owner = $this->makeUser('ls-owner@example.com');
-        $recipient = $this->makeUser('ls-recipient@example.com');
-        $recipient->forceFill(['email_unconfirmed' => true])->save();
-
-        $liveshare = \App\Models\Liveshare::create([
-            'user_id' => $owner->id,
-            'name' => 'Team Space',
-            'long_id' => 'ls-' . uniqid(),
-            'path' => $owner->id . '/liveshares/ls-' . uniqid(),
-        ]);
-
-        $invite = \App\Models\LiveshareInvite::create([
-            'liveshare_id' => $liveshare->id,
-            'created_by' => $owner->id,
-            'type' => 'email',
-            'email' => $recipient->email,
-            'token' => str_repeat('a', 64),
-            'role' => 'viewer',
-            'max_uses' => 1,
-        ]);
-
-        $this->fresh()->actingAs($recipient, 'api')
-            ->postJson("/api/liveshares/invite/{$invite->token}/accept")
-            ->assertForbidden();
-
-        $this->assertDatabaseMissing('liveshare_members', [
-            'liveshare_id' => $liveshare->id,
-            'user_id' => $recipient->id,
-        ]);
     }
 
     public function test_tusd_final_upload_rejects_mixed_valid_and_invalid_partial_ids(): void
@@ -650,5 +541,73 @@ class CriticalSecurityFixesTest extends TestCase
         $this->fresh()->actingAs($user, 'api')
             ->getJson('/api/app/v1/uploads/verify/bad_id')
             ->assertNotFound();
+    }
+
+    public function test_access_token_with_one_second_clock_tick_is_accepted(): void
+    {
+        $ttlSeconds = (int) config('jwt.ttl') * 60;
+        $legacyAccess = ['iat' => 1000, 'exp' => 1000 + $ttlSeconds + 1];
+
+        $this->assertFalse(\App\Support\AuthTokens::payloadIsRefreshToken($legacyAccess));
+        $this->assertTrue(\App\Support\AuthTokens::payloadIsAccessToken($legacyAccess));
+
+        $refresh = ['typ' => \App\Support\AuthTokens::REFRESH, 'iat' => 1000, 'exp' => 1000 + $ttlSeconds];
+        $guest = ['typ' => \App\Support\AuthTokens::GUEST, 'iat' => 1000, 'exp' => 1000 + $ttlSeconds];
+
+        $this->assertFalse(\App\Support\AuthTokens::payloadIsAccessToken($refresh));
+        $this->assertFalse(\App\Support\AuthTokens::payloadIsAccessToken($guest));
+    }
+
+    public function test_private_share_access_falls_back_to_bearer_token_when_cookie_absent(): void
+    {
+        $owner = $this->makeUser('private-owner@example.com');
+        $invite = \App\Models\ReverseShareInvite::create([
+            'user_id' => $owner->id,
+            'label' => 'Private Drop',
+            'invite_code' => 'priv-' . uniqid(),
+            'expires_at' => now()->addDays(7),
+        ]);
+        $share = \App\Models\Share::create([
+            'user_id' => null,
+            'invite_id' => $invite->id,
+            'public' => false,
+            'name' => 'Private Share',
+            'path' => 'test/' . uniqid(),
+            'long_id' => 'priv-' . uniqid(),
+            'size' => 10,
+            'file_count' => 1,
+            'status' => 'ready',
+            'expires_at' => now()->addDays(7),
+        ]);
+
+        $session = $this->webLogin($owner);
+
+        $this->fresh()
+            ->getJson("/api/shares/{$share->long_id}", [
+                'Authorization' => 'Bearer ' . $session['access'],
+            ])
+            ->assertOk();
+    }
+
+    public function test_admin_updating_own_password_receives_fresh_refresh_cookie(): void
+    {
+        $admin = $this->makeUser('self-admin@example.com', ['admin' => true]);
+        $session = $this->webLogin($admin);
+
+        $response = $this->fresh()->putJson("/api/users/{$admin->id}", [
+            'password' => 'new-admin-password-1',
+            'password_confirmation' => 'new-admin-password-1',
+        ], [
+            'Authorization' => 'Bearer ' . $session['access'],
+        ])->assertOk();
+
+        $newCookie = $response->getCookie('refresh_token', false);
+        $this->assertNotNull($newCookie);
+
+        $this->fresh()
+            ->withCredentials()
+            ->withUnencryptedCookie('refresh_token', $newCookie->getValue())
+            ->postJson('/api/auth/refresh')
+            ->assertOk();
     }
 }

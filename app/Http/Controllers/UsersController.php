@@ -422,13 +422,28 @@ class UsersController extends Controller
         $user->tokens()->delete();
       }
 
-      return response()->json([
+      $response = response()->json([
         'status' => 'success',
         'message' => 'User updated successfully',
         'data' => [
           'user' => $user
         ]
       ]);
+
+      if ($passwordChanged && Auth::id() === $user->id) {
+        $minutes = (int) config('jwt.refresh_token_ttl.web');
+        $response->withCookie(cookie(
+          'refresh_token',
+          AuthTokens::issueRefreshToken($user, $minutes),
+          $minutes,
+          null,
+          null,
+          $request->isSecure(),
+          true
+        ));
+      }
+
+      return $response;
     } catch (\Exception $e) {
       return response()->json(
         ['status' => 'error', 'message' => 'Failed to update user'],

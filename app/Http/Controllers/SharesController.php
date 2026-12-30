@@ -192,13 +192,14 @@ class SharesController extends Controller
   private function checkShareAccess(Share $share)
   {
     if (!$share->public) {
-      //get token from cookie
+      $user = null;
       $refreshToken = request()->cookie('refresh_token');
-
-      if (!$refreshToken) {
-        return false;
+      if ($refreshToken) {
+        $user = \App\Support\AuthTokens::userFromRefreshToken($refreshToken);
       }
-      $user = \App\Support\AuthTokens::userFromRefreshToken($refreshToken);
+      if (!$user) {
+        $user = Auth::user();
+      }
 
       if (!$user || !$user->active) {
         return false;
