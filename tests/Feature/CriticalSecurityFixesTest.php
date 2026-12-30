@@ -651,4 +651,72 @@ class CriticalSecurityFixesTest extends TestCase
             ->getJson('/api/app/v1/uploads/verify/bad_id')
             ->assertNotFound();
     }
+
+    public function test_access_token_with_one_second_clock_tick_is_accepted(): void
+    {
+        $ttlSeconds = (int) config('jwt.ttl') * 60;
+        $legacyAccess = ['iat' => 1000, 'exp' => 1000 + $ttlSeconds + 1];
+
+        $this->assertFalse(\App\Support\AuthTokens::payloadIsRefreshToken($legacyAccess));
+        $this->assertTrue(\App\Support\AuthTokens::payloadIsAccessToken($legacyAccess));
+
+        $refresh = ['typ' => \App\Support\AuthTokens::REFRESH, 'iat' => 1000, 'exp' => 1000 + $ttlSeconds];
+        $guest = ['typ' => \App\Support\AuthTokens::GUEST, 'iat' => 1000, 'exp' => 1000 + $ttlSeconds];
+
+        $this->assertFalse(\App\Support\AuthTokens::payloadIsAccessToken($refresh));
+        $this->assertFalse(\App\Support\AuthTokens::payloadIsAccessToken($guest));
+    }
+
+    public function test_private_share_access_falls_back_to_bearer_token_when_cookie_absent(): void
+    {
+        $owner = $this->makeUser('private-owner@example.com');
+        $invite = \App\Models\ReverseShareInvite::create([
+            'user_id' => $owner->id,
+            'label' => 'Private Drop',
+            'invite_code' => 'priv-' . uniqid(),
+            'expires_at' => now()->addDays(7),
+        ]);
+        $share = \App\Models\Share::create([
+            'user_id' => null,
+            'invite_id' => $invite->id,
+            'public' => false,
+            'name' => 'Private Share',
+            'path' => 'test/' . uniqid(),
+            'long_id' => 'priv-' . uniqid(),
+            'size' => 10,
+            'file_count' => 1,
+            'status' => 'ready',
+            'expires_at' => now()->addDays(7),
+        ]);
+
+        $session = $this->webLogin($owner);
+
+        $this->fresh()
+            ->getJson("/api/shares/{$share->long_id}", [
+                'Authorization' => 'Bearer ' . $session['access'],
+            ])
+            ->assertOk();
+    }
+
+    public function test_admin_updating_own_password_receives_fresh_refresh_cookie(): void
+    {
+        $admin = $this->makeUser('self-admin@example.com', ['admin' => true]);
+        $session = $this->webLogin($admin);
+
+        $response = $this->fresh()->putJson("/api/users/{$admin->id}", [
+            'password' => 'new-admin-password-1',
+            'password_confirmation' => 'new-admin-password-1',
+        ], [
+            'Authorization' => 'Bearer ' . $session['access'],
+        ])->assertOk();
+
+        $newCookie = $response->getCookie('refresh_token', false);
+        $this->assertNotNull($newCookie);
+
+        $this->fresh()
+            ->withCredentials()
+            ->withUnencryptedCookie('refresh_token', $newCookie->getValue())
+            ->postJson('/api/auth/refresh')
+            ->assertOk();
+    }
 }
