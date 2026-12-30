@@ -2286,20 +2286,12 @@ class AppLivesharesController extends Controller
             ], 410);
         }
 
-        // For email invites, verify the email matches and has been confirmed
+        // For email invites, verify the email matches
         if ($invite->type === 'email' && !$invite->isValidForEmail($user->email)) {
             return response()->json([
                 'status' => 'error',
                 'code' => 'LIVESHARE_INVITE_EMAIL_MISMATCH',
                 'message' => 'This invite was sent to a different email address'
-            ], 403);
-        }
-
-        if ($invite->type === 'email' && $user->email_unconfirmed) {
-            return response()->json([
-                'status' => 'error',
-                'code' => 'EMAIL_UNCONFIRMED',
-                'message' => 'Please confirm your email address first: use "Forgot password" to send a reset link to it.'
             ], 403);
         }
 
